@@ -5,7 +5,8 @@ A **100% free, open-source, local-first AI PDF workspace** for students, researc
 No accounts. No subscriptions. No backend server required. Every PDF, highlight, drawing, note, flashcard, and diagram stays privately on your device inside IndexedDB.
 
 ## Live Links
-- **Web App (GitHub Pages):** https://mahimr837-stack.github.io/lumina-pdf/
+- **Web App (Cloudflare Pages):** https://lumina-pdf-bnb.pages.dev
+- **Web App (GitHub Pages Mirror):** https://mahimr837-stack.github.io/lumina-pdf/
 - **Android APK:** Download the latest `lumina-pdf-android.apk` from the [Releases](https://github.com/mahimr837-stack/lumina-pdf/releases) page (or build via the `Build Android APK` GitHub Action).
 - **Install as App (PWA):** Open the web app on Android, iPhone, or Desktop and tap **Install / Add to Home Screen** for a full-screen offline experience.
 
@@ -36,7 +37,8 @@ Build for production:
 npm run build
 ```
 
-## Free Hosting (No Domain Needed)
+## Host Your Own Copy for Free (No Domain Needed)
+Anyone who forks this repository can host their own free copy:
 - **GitHub Pages:** Already configured in `.github/workflows/deploy-pages.yml` (`https://<username>.github.io/<repo>/`).
 - **Cloudflare Pages:** Connect your GitHub fork in Cloudflare Dashboard → **Workers & Pages → Create → Pages → Connect to Git**, set build command `npm run build` and output directory `dist`, then deploy for free on `*.pages.dev` with unlimited bandwidth.
 
