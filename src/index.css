@@ -1,0 +1,229 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+:root,
+[data-theme="light"] {
+  --bg: #f8f7f4;
+  --bg-elevated: #ffffff;
+  --bg-muted: #f0eee9;
+  --bg-canvas: #e9e6e0;
+  --fg: #1b1a17;
+  --fg-muted: #65625a;
+  --border: #e2dfd7;
+  --accent: #3b5bdb;
+  --accent-hover: #314ec0;
+  --accent-soft: #eef2ff;
+  --accent-fg: #ffffff;
+  --danger: #dc2626;
+  --success: #0f766e;
+  --warning: #b45309;
+  --paper-edge: rgba(27, 26, 23, 0.14);
+}
+
+[data-theme="dark"] {
+  --bg: #111318;
+  --bg-elevated: #191c24;
+  --bg-muted: #222631;
+  --bg-canvas: #0b0d11;
+  --fg: #edeef2;
+  --fg-muted: #989fb0;
+  --border: #2a2f3d;
+  --accent: #6685ff;
+  --accent-hover: #7c97ff;
+  --accent-soft: rgba(102, 133, 255, 0.14);
+  --accent-fg: #0b0d11;
+  --danger: #f87171;
+  --success: #2dd4bf;
+  --warning: #fbbf24;
+  --paper-edge: rgba(255, 255, 255, 0.12);
+}
+
+[data-theme="sepia"] {
+  --bg: #f4ecd8;
+  --bg-elevated: #fbf5e6;
+  --bg-muted: #eadfc6;
+  --bg-canvas: #e3d6b8;
+  --fg: #3a2e1f;
+  --fg-muted: #6e5d48;
+  --border: #d9c9a8;
+  --accent: #8c4a27;
+  --accent-hover: #733c1e;
+  --accent-soft: rgba(140, 74, 39, 0.12);
+  --accent-fg: #fbf5e6;
+  --danger: #b91c1c;
+  --success: #2f6f5e;
+  --warning: #92400e;
+  --paper-edge: rgba(58, 46, 31, 0.16);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--bg);
+  color: var(--fg);
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--fg-muted) 30%, transparent);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--fg-muted) 50%, transparent);
+}
+
+/* PDF.js TextLayer styling */
+.textLayer {
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 2;
+}
+
+.textLayer span,
+.textLayer br {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.textLayer ::selection {
+  background: rgba(59, 91, 219, 0.28);
+}
+
+/* Blank / Notebook paper patterns */
+.paper-white {
+  background-color: #ffffff;
+}
+
+.paper-ruled {
+  background-color: #ffffff;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent,
+    transparent 31px,
+    rgba(59, 91, 219, 0.16) 31px,
+    rgba(59, 91, 219, 0.16) 32px
+  );
+}
+
+.paper-grid {
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(to right, rgba(27, 26, 23, 0.1) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(27, 26, 23, 0.1) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.paper-engineering {
+  background-color: #f6faf7;
+  background-image:
+    linear-gradient(to right, rgba(15, 118, 110, 0.12) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 118, 110, 0.12) 1px, transparent 1px),
+    linear-gradient(to right, rgba(15, 118, 110, 0.26) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 118, 110, 0.26) 1px, transparent 1px);
+  background-size: 20px 20px, 20px 20px, 100px 100px, 100px 100px;
+}
+
+/* Jump flash highlight animation */
+@keyframes lumina-flash {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(250, 204, 21, 0);
+    filter: brightness(1);
+  }
+  25%, 75% {
+    box-shadow: 0 0 0 5px rgba(250, 204, 21, 0.75);
+    filter: brightness(1.1);
+  }
+}
+
+.animate-flash {
+  animation: lumina-flash 1.4s ease-in-out;
+}
+
+/* Markdown inside Lumi AI chat */
+.lumi-prose p {
+  margin: 0.45em 0;
+}
+.lumi-prose p:first-child {
+  margin-top: 0;
+}
+.lumi-prose p:last-child {
+  margin-bottom: 0;
+}
+.lumi-prose ul,
+.lumi-prose ol {
+  margin: 0.4em 0;
+  padding-left: 1.25em;
+}
+.lumi-prose li {
+  margin: 0.15em 0;
+}
+.lumi-prose code {
+  background: var(--bg-muted);
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  font-size: 0.88em;
+}
+.lumi-prose pre {
+  background: var(--bg-muted);
+  padding: 0.65em 0.85em;
+  border-radius: 8px;
+  overflow-x: auto;
+  font-size: 0.85em;
+  margin: 0.5em 0;
+}
+.lumi-prose pre code {
+  background: transparent;
+  padding: 0;
+}
+.lumi-prose h1,
+.lumi-prose h2,
+.lumi-prose h3,
+.lumi-prose h4 {
+  font-weight: 600;
+  margin: 0.6em 0 0.25em;
+}
+.lumi-prose blockquote {
+  border-left: 3px solid var(--accent);
+  padding-left: 0.75em;
+  margin: 0.45em 0;
+  color: var(--fg-muted);
+}
+
+/* Range slider styling */
+input[type="range"].opacity-slider {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* Print optimization */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}

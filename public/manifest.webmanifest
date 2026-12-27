@@ -1,0 +1,19 @@
+{
+  "name": "Lumina PDF — AI Study Workspace",
+  "short_name": "Lumina PDF",
+  "description": "Free, open-source, local-first PDF reading, annotation, OCR, and AI study workspace.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#3b5bdb",
+  "background_color": "#f8f7f4",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
