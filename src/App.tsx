@@ -100,7 +100,7 @@ export function App() {
     <div className="h-screen w-screen flex flex-col md:flex-row overflow-hidden" style={{ backgroundColor: 'var(--bg)', color: 'var(--fg)' }}>
       {/* Mobile top bar */}
       <header
-        className="no-print md:hidden h-12 px-3 border-b flex items-center gap-2 shrink-0"
+        className="no-print md:hidden relative z-30 h-12 px-3 border-b flex items-center gap-2 shrink-0"
         style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border)' }}
       >
         <button

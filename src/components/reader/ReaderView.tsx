@@ -11,7 +11,7 @@ import {
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { loadPdfDocument } from '../../services/pdfEngine';
 import { ocrImageSource } from '../../services/ocrService';
-import { askLumi, lookupDictionary, summarizeDocument } from '../../services/aiService';
+import { askLumi, lookupDictionary, summarizeDocument, translateText } from '../../services/aiService';
 import { RoomChannel, type RoomPeer } from '../../services/roomSync';
 import type {
   AiDiagramRecord,
@@ -47,6 +47,7 @@ export const ReaderView: React.FC = () => {
     currentPage,
     setCurrentPage,
     jumpRequest,
+    clearJumpRequest,
     zoom,
     setZoom,
     fitWidthTick,
@@ -122,6 +123,12 @@ export const ReaderView: React.FC = () => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const roomRef = useRef<RoomChannel | null>(null);
   const peersMapRef = useRef<Map<string, RoomPeer>>(new Map());
+  const suppressScrollSpyUntilRef = useRef(0);
+  const lastRoomBroadcastPageRef = useRef<number | null>(null);
+  const mobileFitDoneForDocRef = useRef<string | null>(null);
+  const lastConsumedJumpNonceRef = useRef<number | null>(null);
+  const currentPageRef = useRef(currentPage);
+  currentPageRef.current = currentPage;
 
   // Merged text (OCR overrides or supplements PDF text layer)
   const textByPage = useMemo(() => {
@@ -140,12 +147,16 @@ export const ReaderView: React.FC = () => {
     if (!activeDocId) return;
     let cancelled = false;
     let loadedPdf: PDFDocumentProxy | null = null;
+    setSelection(null);
+    setPendingStampDataUrl(null);
+    lastRoomBroadcastPageRef.current = null;
 
     const load = async () => {
       setLoading(true);
       try {
         const record = await getDocumentById(activeDocId);
-        if (!record || cancelled) {
+        if (cancelled) return;
+        if (!record) {
           pushToast('Document not found in local library.', 'error');
           setView('library');
           return;
@@ -172,7 +183,6 @@ export const ReaderView: React.FC = () => {
         await updateDocumentMeta(activeDocId, { lastOpenedAt: Date.now() });
         if (window.innerWidth < 768) {
           setRightPanelOpen(false);
-          setTimeout(() => triggerFitWidth(), 120);
         }
       } catch (err) {
         pushToast(`Failed to load PDF: ${err instanceof Error ? err.message : String(err)}`, 'error');
@@ -188,6 +198,15 @@ export const ReaderView: React.FC = () => {
       window.speechSynthesis?.cancel();
     };
   }, [activeDocId]);
+
+  // Trigger initial mobile fit-width once PDF and scroll container are mounted
+  useEffect(() => {
+    if (!doc || !pdf || loading || !scrollContainerRef.current) return;
+    if (window.innerWidth < 768 && mobileFitDoneForDocRef.current !== doc.id) {
+      mobileFitDoneForDocRef.current = doc.id;
+      triggerFitWidth();
+    }
+  }, [doc, pdf, loading, triggerFitWidth]);
 
   // Study Room BroadcastChannel sync
   useEffect(() => {
@@ -206,8 +225,9 @@ export const ReaderView: React.FC = () => {
         peersMapRef.current.delete(ev.peerId);
         setPeerCursors((prev) => prev.filter((p) => p.id !== ev.peerId));
       } else if (ev.type === 'page') {
-        setCurrentPage(ev.page);
-        document.getElementById(`pdf-page-${ev.page}`)?.scrollIntoView({ behavior: 'smooth' });
+        if (ev.peerId === ch.me.id) return;
+        lastRoomBroadcastPageRef.current = ev.page;
+        scrollToPageRef.current(ev.page, { broadcastPage: false });
       } else if (ev.type === 'cursor') {
         const peer = peersMapRef.current.get(ev.peerId);
         const name = peer?.name || 'Peer';
@@ -231,26 +251,149 @@ export const ReaderView: React.FC = () => {
   // Fit width trigger
   useEffect(() => {
     if (!fitWidthTick || !pdf || !scrollContainerRef.current) return;
-    pdf.getPage(currentPage).then((page) => {
-      const vp = page.getViewport({ scale: 1 });
-      const avail = scrollContainerRef.current!.clientWidth - 64;
+    let cancelled = false;
+    const pageToMeasure = doc ? Math.max(1, Math.min(doc.pageCount, currentPage)) : 1;
+    pdf.getPage(pageToMeasure).then((page) => {
+      if (cancelled || !scrollContainerRef.current) return;
+      const rotation = ((page.rotate || 0) + (doc?.rotations?.[pageToMeasure] || 0)) % 360;
+      const vp = page.getViewport({ scale: 1, rotation });
+      const pad = window.innerWidth < 768 ? 32 : 64;
+      const avail = scrollContainerRef.current.clientWidth - pad;
       if (avail > 100 && vp.width > 0) {
-        setZoom(Math.max(0.5, Math.min(2.5, avail / vp.width)));
+        setZoom(Math.max(0.4, Math.min(2.5, avail / vp.width)));
       }
     });
+    return () => {
+      cancelled = true;
+    };
   }, [fitWidthTick]);
 
   // Handle jump requests
-  const scrollToPage = useCallback((page: number) => {
-    setCurrentPage(page);
-    setTimeout(() => {
-      document.getElementById(`pdf-page-${page}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 30);
-  }, [setCurrentPage]);
+  const scrollToPage = useCallback(
+    (page: number, opts?: { broadcastPage?: boolean }) => {
+      const maxPage = doc?.pageCount ?? page;
+      const clamped = Math.max(1, Math.min(maxPage, Math.round(page)));
+      suppressScrollSpyUntilRef.current = performance.now() + 650;
+      setCurrentPage(clamped);
+      if (
+        opts?.broadcastPage !== false &&
+        activeRoomCode &&
+        roomRef.current &&
+        lastRoomBroadcastPageRef.current !== clamped
+      ) {
+        lastRoomBroadcastPageRef.current = clamped;
+        roomRef.current.broadcast({
+          type: 'page',
+          peerId: roomRef.current.me.id,
+          page: clamped,
+        });
+      }
+      if (pageLayout === 'single') {
+        window.requestAnimationFrame(() => {
+          if (scrollContainerRef.current) {
+            scrollContainerRef.current.scrollTop = 0;
+          }
+        });
+      } else {
+        window.setTimeout(() => {
+          document
+            .getElementById(`pdf-page-${clamped}`)
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 30);
+      }
+    },
+    [doc?.pageCount, pageLayout, activeRoomCode, setCurrentPage]
+  );
+
+  const scrollToPageRef = useRef(scrollToPage);
+  scrollToPageRef.current = scrollToPage;
+
+  // Single rAF-throttled scroll-spy listener in continuous scroll mode
+  useEffect(() => {
+    if (pageLayout !== 'scroll' || loading || !doc) return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    let rafId = 0;
+
+    const updateActivePage = () => {
+      rafId = 0;
+      if (performance.now() < suppressScrollSpyUntilRef.current) return;
+      const pageEls = container.querySelectorAll<HTMLElement>('[data-pdf-page]');
+      if (!pageEls.length) return;
+
+      const cRect = container.getBoundingClientRect();
+      const cCenter = cRect.top + cRect.height / 2;
+
+      let bestPage = currentPageRef.current;
+      let bestDist = Infinity;
+      let currentDist = Infinity;
+      let currentContainsCenter = false;
+
+      pageEls.forEach((el) => {
+        const p = Number(el.dataset.pdfPage);
+        if (!p) return;
+        const rect = el.getBoundingClientRect();
+        const center = rect.top + rect.height / 2;
+        const dist = Math.abs(center - cCenter);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestPage = p;
+        }
+        if (p === currentPageRef.current) {
+          currentDist = dist;
+          currentContainsCenter = rect.top <= cCenter && rect.bottom >= cCenter;
+        }
+      });
+
+      if (
+        bestPage !== currentPageRef.current &&
+        (currentDist === Infinity ||
+          (!currentContainsCenter && bestDist + 12 < currentDist) ||
+          bestDist + 28 < currentDist)
+      ) {
+        setCurrentPage(bestPage);
+        if (
+          activeRoomCode &&
+          roomRef.current &&
+          lastRoomBroadcastPageRef.current !== bestPage
+        ) {
+          lastRoomBroadcastPageRef.current = bestPage;
+          roomRef.current.broadcast({
+            type: 'page',
+            peerId: roomRef.current.me.id,
+            page: bestPage,
+          });
+        }
+      }
+    };
+
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(updateActivePage);
+    };
+
+    const clearSuppression = () => {
+      suppressScrollSpyUntilRef.current = 0;
+    };
+
+    container.addEventListener('scroll', onScroll, { passive: true });
+    container.addEventListener('wheel', clearSuppression, { passive: true });
+    container.addEventListener('touchstart', clearSuppression, { passive: true });
+
+    return () => {
+      container.removeEventListener('scroll', onScroll);
+      container.removeEventListener('wheel', clearSuppression);
+      container.removeEventListener('touchstart', clearSuppression);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [pageLayout, loading, doc?.id, doc?.pageCount, activeRoomCode, setCurrentPage]);
 
   useEffect(() => {
-    if (!jumpRequest) return;
-    scrollToPage(jumpRequest.page);
+    if (!jumpRequest || loading || !doc || doc.id !== activeDocId) return;
+    if (lastConsumedJumpNonceRef.current === jumpRequest.nonce) return;
+    lastConsumedJumpNonceRef.current = jumpRequest.nonce;
+    scrollToPageRef.current(jumpRequest.page);
     if (jumpRequest.highlightId) {
       setFlashHighlightId(jumpRequest.highlightId);
       setTimeout(() => setFlashHighlightId(null), 1600);
@@ -259,7 +402,8 @@ export const ReaderView: React.FC = () => {
       setFlashNoteId(jumpRequest.noteId);
       setTimeout(() => setFlashNoteId(null), 1600);
     }
-  }, [jumpRequest, scrollToPage]);
+    clearJumpRequest();
+  }, [jumpRequest?.nonce, activeDocId, doc?.id, doc?.pageCount, loading, clearJumpRequest]);
 
   // Snapshot helpers for Undo/Redo
   const getSnapshot = useCallback(
@@ -298,6 +442,19 @@ export const ReaderView: React.FC = () => {
     await replaceDocumentAnnotations(doc.id, next);
   }, [doc, popRedoSnapshot, getSnapshot]);
 
+  // Document meta actions
+  const handleRotatePage = useCallback(
+    async (delta: number) => {
+      if (!doc) return;
+      const prevRot = doc.rotations?.[currentPage] || 0;
+      const nextRot = (prevRot + delta + 360) % 360;
+      const rotations = { ...(doc.rotations || {}), [currentPage]: nextRot };
+      setDoc({ ...doc, rotations });
+      await updateDocumentMeta(doc.id, { rotations });
+    },
+    [doc, currentPage]
+  );
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -328,7 +485,7 @@ export const ReaderView: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [handleUndo, handleRedo, zoom]);
+  }, [handleUndo, handleRedo, handleRotatePage, zoom, setZoom, setSearchBarOpen]);
 
   // Annotation mutations
   const addHighlight = async (h: HighlightAnnotation) => {
@@ -357,6 +514,7 @@ export const ReaderView: React.FC = () => {
   };
 
   const updateStroke = async (s: StrokeAnnotation) => {
+    recordUndo();
     setStrokes((prev) => prev.map((item) => (item.id === s.id ? s : item)));
     await db.strokes.put(s);
   };
@@ -373,7 +531,8 @@ export const ReaderView: React.FC = () => {
     await db.notes.put(n);
   };
 
-  const updateNote = async (n: StickyNoteAnnotation) => {
+  const updateNote = async (n: StickyNoteAnnotation, shouldRecordUndo = false) => {
+    if (shouldRecordUndo) recordUndo();
     setNotes((prev) => prev.map((item) => (item.id === n.id ? n : item)));
     await db.notes.put(n);
   };
@@ -391,6 +550,7 @@ export const ReaderView: React.FC = () => {
   };
 
   const updateStamp = async (st: ImageStampAnnotation) => {
+    recordUndo();
     setStamps((prev) => prev.map((item) => (item.id === st.id ? st : item)));
     await db.stamps.put(st);
   };
@@ -399,16 +559,6 @@ export const ReaderView: React.FC = () => {
     recordUndo();
     setStamps((prev) => prev.filter((st) => st.id !== id));
     await db.stamps.delete(id);
-  };
-
-  // Document meta actions
-  const handleRotatePage = async (delta: number) => {
-    if (!doc) return;
-    const prevRot = doc.rotations?.[currentPage] || 0;
-    const nextRot = (prevRot + delta + 360) % 360;
-    const rotations = { ...(doc.rotations || {}), [currentPage]: nextRot };
-    setDoc({ ...doc, rotations });
-    await updateDocumentMeta(doc.id, { rotations });
   };
 
   const handleToggleBookmark = async () => {
@@ -662,7 +812,8 @@ export const ReaderView: React.FC = () => {
     setIsOcrBusy(true);
     try {
       const page = await pdf.getPage(currentPage);
-      const vp = page.getViewport({ scale: 2.0 });
+      const rotation = ((page.rotate || 0) + (doc.rotations?.[currentPage] || 0)) % 360;
+      const vp = page.getViewport({ scale: 2.0, rotation });
       const canvas = document.createElement('canvas');
       canvas.width = Math.floor(vp.width);
       canvas.height = Math.floor(vp.height);
@@ -679,6 +830,40 @@ export const ReaderView: React.FC = () => {
       pushToast(`Page OCR failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
     } finally {
       setIsOcrBusy(false);
+    }
+  };
+
+  const handleTranslateSelection = async (text: string, page: number) => {
+    if (!doc) return;
+    const targetLang = aiSettings.targetLanguage || 'Bangla';
+    setRightTab('lumi');
+    setRightPanelOpen(true);
+    const userMsg: ChatMessage = {
+      id: createId('msg'),
+      docId: doc.id,
+      role: 'user',
+      content: `Translate to ${targetLang}:\n"${text}"`,
+      pageRef: page,
+      createdAt: Date.now(),
+    };
+    setChats((prev) => [...prev, userMsg]);
+    await db.chats.put(userMsg);
+    setLumiBusy(true);
+    try {
+      const res = await translateText(aiSettings, text, targetLang);
+      const aiMsg: ChatMessage = {
+        id: createId('msg'),
+        docId: doc.id,
+        role: 'assistant',
+        content: res.data,
+        pageRef: page,
+        isLocalFallback: res.isLocalFallback,
+        createdAt: Date.now(),
+      };
+      setChats((prev) => [...prev, aiMsg]);
+      await db.chats.put(aiMsg);
+    } finally {
+      setLumiBusy(false);
     }
   };
 
@@ -785,8 +970,8 @@ export const ReaderView: React.FC = () => {
         {/* Scrollable PDF canvas area */}
         <div
           ref={scrollContainerRef}
-          onMouseDown={() => selection && setSelection(null)}
-          className="flex-1 overflow-auto p-6 space-y-6"
+          onPointerDown={() => selection && setSelection(null)}
+          className="flex-1 overflow-auto p-3 sm:p-6 space-y-6"
           style={{ backgroundColor: 'var(--bg-canvas)' }}
         >
           {activeTool === 'ai-screenshot' && (
@@ -876,7 +1061,6 @@ export const ReaderView: React.FC = () => {
                   setSelection(payload);
                 }
               }}
-              onVisible={(p) => setCurrentPage(p)}
               onCursorMove={activeRoomCode ? handleCursorMove : undefined}
               peerCursors={peerCursors.filter((p) => p.page === pageNum)}
             />
@@ -993,9 +1177,7 @@ export const ReaderView: React.FC = () => {
             setSelection(null);
           }}
           onTranslate={() => {
-            sendLumiMessage(`Translate this text into Bangla and explain any tricky terms:\n"${selection.text}"`, {
-              page: selection.page,
-            });
+            handleTranslateSelection(selection.text, selection.page);
             setSelection(null);
           }}
           onDefine={() => {

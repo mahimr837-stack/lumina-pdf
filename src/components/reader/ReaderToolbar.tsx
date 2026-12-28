@@ -1,4 +1,5 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -100,7 +101,7 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
   const {
     closeDocument,
     currentPage,
-    setCurrentPage,
+    requestJump,
     zoom,
     setZoom,
     triggerFitWidth,
@@ -144,13 +145,74 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
   const [pageInput, setPageInput] = useState(String(currentPage));
   const [moreOpen, setMoreOpen] = useState(false);
   const [blankMenuOpen, setBlankMenuOpen] = useState(false);
+  const [blankMenuPos, setBlankMenuPos] = useState<{ top: number; left: number }>({ top: 96, left: 16 });
+  const [moreMenuTop, setMoreMenuTop] = useState<number>(96);
   const [presetName, setPresetName] = useState('');
   const [newColor, setNewColor] = useState('#0ea5e9');
   const stampInputRef = useRef<HTMLInputElement>(null);
+  const blankTriggerRef = useRef<HTMLButtonElement>(null);
+  const blankMenuRef = useRef<HTMLDivElement>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
 
-  React.useEffect(() => {
+  useEffect(() => {
     setPageInput(String(currentPage));
   }, [currentPage]);
+
+  const updateBlankMenuPos = () => {
+    const rect = blankTriggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const menuWidth = 176;
+    const left = Math.max(8, Math.min(window.innerWidth - menuWidth - 8, rect.left));
+    const top = Math.max(8, Math.min(window.innerHeight - 190, rect.bottom + 4));
+    setBlankMenuPos({ top, left });
+  };
+
+  const updateMoreMenuTop = () => {
+    const rect = moreTriggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setMoreMenuTop(Math.max(48, Math.min(window.innerHeight - 220, rect.bottom + 6)));
+  };
+
+  useEffect(() => {
+    if (!blankMenuOpen && !moreOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (
+        blankMenuOpen &&
+        !blankMenuRef.current?.contains(target) &&
+        !blankTriggerRef.current?.contains(target)
+      ) {
+        setBlankMenuOpen(false);
+      }
+      if (
+        moreOpen &&
+        !moreMenuRef.current?.contains(target) &&
+        !moreTriggerRef.current?.contains(target)
+      ) {
+        setMoreOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setBlankMenuOpen(false);
+        setMoreOpen(false);
+      }
+    };
+    const onViewportChange = () => {
+      if (blankMenuOpen) updateBlankMenuPos();
+      if (moreOpen) updateMoreMenuTop();
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onViewportChange);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onViewportChange);
+    };
+  }, [blankMenuOpen, moreOpen]);
 
   const hasTool = (id: ToolbarToolId) => enabledTools.includes(id);
 
@@ -163,10 +225,16 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
   const currentColor = isInkTool ? inkColor : highlightColor;
   const palette = isInkTool ? DEFAULT_INK_COLORS : DEFAULT_HIGHLIGHT_COLORS;
 
+  const jumpTo = (page: number) => {
+    const clamped = Math.max(1, Math.min(doc.pageCount, page));
+    requestJump(clamped);
+    setPageInput(String(clamped));
+  };
+
   const commitPageInput = () => {
     const num = parseInt(pageInput, 10);
     if (!Number.isNaN(num)) {
-      setCurrentPage(Math.max(1, Math.min(doc.pageCount, num)));
+      jumpTo(num);
     } else {
       setPageInput(String(currentPage));
     }
@@ -182,7 +250,7 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
   };
 
   const iconBtn = (active = false) =>
-    `inline-flex items-center justify-center h-8 min-w-8 px-1.5 rounded-lg text-xs font-medium transition cursor-pointer disabled:opacity-35 ${
+    `inline-flex items-center justify-center h-8 min-w-8 px-1.5 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 disabled:opacity-35 ${
       active ? 'shadow-sm' : 'hover:opacity-80'
     }`;
 
@@ -209,7 +277,7 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
   return (
     <div className="no-print shrink-0 border-b z-30" style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border)' }}>
       {/* Main toolbar */}
-      <div className="h-12 px-2.5 flex items-center gap-1.5 overflow-x-auto">
+      <div className="h-12 px-2 flex items-center gap-1 overflow-x-auto">
         <button
           type="button"
           onClick={closeDocument}
@@ -231,24 +299,24 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
           <PanelLeft className="w-4 h-4" />
         </button>
 
-        <div className="max-w-[160px] truncate text-sm font-semibold px-1" title={doc.title}>
+        <div className="hidden sm:block max-w-[130px] truncate text-sm font-semibold px-1 shrink-0" title={doc.title}>
           {doc.title}
         </div>
 
-        <div className="w-px h-5 mx-1" style={{ backgroundColor: 'var(--border)' }} />
+        <div className="w-px h-5 mx-0.5 shrink-0" style={{ backgroundColor: 'var(--border)' }} />
 
         {/* Pagination */}
         <button
           type="button"
           aria-label="Previous page"
           disabled={currentPage <= 1}
-          onClick={() => setCurrentPage(currentPage - 1)}
+          onClick={() => jumpTo(currentPage - 1)}
           className={iconBtn()}
           style={iconBtnStyle()}
         >
           <ChevronLeft className="w-4 h-4" />
         </button>
-        <div className="flex items-center gap-1 text-xs">
+        <div className="flex items-center gap-1 text-xs shrink-0 whitespace-nowrap">
           <input
             aria-label="Current page"
             type="text"
@@ -256,23 +324,23 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
             onChange={(e) => setPageInput(e.target.value)}
             onBlur={commitPageInput}
             onKeyDown={(e) => e.key === 'Enter' && commitPageInput()}
-            className="w-10 h-7 text-center rounded-md border text-xs font-medium outline-none"
+            className="w-10 h-7 text-center rounded-md border text-xs font-medium outline-none shrink-0"
             style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--fg)' }}
           />
-          <span style={{ color: 'var(--fg-muted)' }}>/ {doc.pageCount}</span>
+          <span className="shrink-0 whitespace-nowrap" style={{ color: 'var(--fg-muted)' }}>/ {doc.pageCount}</span>
         </div>
         <button
           type="button"
           aria-label="Next page"
           disabled={currentPage >= doc.pageCount}
-          onClick={() => setCurrentPage(currentPage + 1)}
+          onClick={() => jumpTo(currentPage + 1)}
           className={iconBtn()}
           style={iconBtnStyle()}
         >
           <ChevronRight className="w-4 h-4" />
         </button>
 
-        <div className="w-px h-5 mx-1" style={{ backgroundColor: 'var(--border)' }} />
+        <div className="w-px h-5 mx-0.5 shrink-0" style={{ backgroundColor: 'var(--border)' }} />
 
         {/* Zoom */}
         <button
@@ -285,7 +353,7 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
         >
           <ZoomOut className="w-4 h-4" />
         </button>
-        <span className="text-xs font-mono w-11 text-center select-none">
+        <span className="text-xs font-mono w-10 text-center select-none shrink-0 whitespace-nowrap">
           {Math.round(zoom * 100)}%
         </span>
         <button
@@ -329,7 +397,7 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
           <Moon className="w-3.5 h-3.5" />
         </button>
 
-        <div className="w-px h-5 mx-1" style={{ backgroundColor: 'var(--border)' }} />
+        <div className="w-px h-5 mx-0.5 shrink-0" style={{ backgroundColor: 'var(--border)' }} />
 
         {/* Core tools */}
         {hasTool('document-search') && (
@@ -404,42 +472,58 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
 
         {/* Insert blank page */}
         {hasTool('blank-page') && (
-        <div className="relative">
+        <div className="relative shrink-0">
           <button
+            ref={blankTriggerRef}
             type="button"
             aria-label="Insert blank page"
             title="Insert blank note page after current"
-            onClick={() => setBlankMenuOpen((v) => !v)}
+            onClick={() => {
+              setBlankMenuOpen((v) => {
+                const next = !v;
+                if (next) updateBlankMenuPos();
+                return next;
+              });
+            }}
             className={`${iconBtn(blankMenuOpen)} gap-0.5`}
             style={iconBtnStyle(blankMenuOpen)}
           >
             <FilePlus2 className="w-4 h-4" />
             <ChevronDown className="w-3 h-3" />
           </button>
-          {blankMenuOpen && (
-            <div
-              className="fixed mt-1 w-44 rounded-xl border shadow-lg p-1.5 z-50"
-              style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border)' }}
-            >
-              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--fg-muted)' }}>
-                Insert paper after p.{currentPage}
-              </div>
-              {(['white', 'ruled', 'grid', 'engineering'] as PaperStyle[]).map((paper) => (
-                <button
-                  key={paper}
-                  type="button"
-                  onClick={() => {
-                    onInsertBlankPage(paper);
-                    setBlankMenuOpen(false);
-                  }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs capitalize cursor-pointer hover:opacity-80"
-                  style={{ color: 'var(--fg)' }}
-                >
-                  {paper} paper
-                </button>
-              ))}
-            </div>
-          )}
+          {blankMenuOpen &&
+            typeof document !== 'undefined' &&
+            createPortal(
+              <div
+                ref={blankMenuRef}
+                className="no-print fixed w-44 rounded-xl border shadow-lg p-1.5 z-50"
+                style={{
+                  top: `${blankMenuPos.top}px`,
+                  left: `${blankMenuPos.left}px`,
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'var(--border)',
+                }}
+              >
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--fg-muted)' }}>
+                  Insert paper after p.{currentPage}
+                </div>
+                {(['white', 'ruled', 'grid', 'engineering'] as PaperStyle[]).map((paper) => (
+                  <button
+                    key={paper}
+                    type="button"
+                    onClick={() => {
+                      onInsertBlankPage(paper);
+                      setBlankMenuOpen(false);
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs capitalize cursor-pointer hover:opacity-80"
+                    style={{ color: 'var(--fg)' }}
+                  >
+                    {paper} paper
+                  </button>
+                ))}
+              </div>,
+              document.body
+            )}
         </div>
         )}
 
@@ -457,7 +541,7 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
         </button>
         )}
 
-        <div className="w-px h-5 mx-1" style={{ backgroundColor: 'var(--border)' }} />
+        <div className="w-px h-5 mx-0.5 shrink-0" style={{ backgroundColor: 'var(--border)' }} />
 
         {/* Reading & AI tools */}
         {hasTool('audio') && (
@@ -577,7 +661,7 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
         </button>
         )}
 
-        <div className="flex-1" />
+        <div className="flex-1 min-w-1" />
 
         {/* Right actions */}
         {hasTool('share') && (
@@ -600,7 +684,7 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
           aria-label="Export"
           title="Export PDF, .lpdf bundle, Markdown, or PNG ZIP"
           onClick={() => setExportModalOpen(true)}
-          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer shadow-sm"
+          className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-semibold cursor-pointer shadow-sm shrink-0 whitespace-nowrap"
           style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
         >
           <Download className="w-3.5 h-3.5" />
@@ -626,7 +710,7 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
       {/* Expandable Annotation Sub-Toolbar */}
       {annotationBarOpen && (
         <div
-          className="px-3 py-1.5 border-t flex items-center gap-1.5 overflow-x-auto relative"
+          className="px-2.5 py-1.5 border-t flex items-center gap-1 overflow-x-auto relative"
           style={{ backgroundColor: 'var(--bg-muted)', borderColor: 'var(--border)' }}
         >
           <button
@@ -634,13 +718,13 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
             aria-label="Text cursor"
             title="Normal text selection cursor"
             onClick={() => setActiveTool('cursor')}
-            className="h-8 px-2 rounded-lg text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+            className="h-8 px-2 rounded-lg text-xs font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
             style={iconBtnStyle(activeTool === 'cursor')}
           >
             Text
           </button>
 
-          <div className="w-px h-5 mx-0.5" style={{ backgroundColor: 'var(--border)' }} />
+          <div className="w-px h-5 mx-0.5 shrink-0" style={{ backgroundColor: 'var(--border)' }} />
 
           {subTools.map(({ id, label, icon: Icon }) => {
             const active = activeTool === id;
@@ -665,10 +749,10 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
             );
           })}
 
-          <div className="w-px h-5 mx-0.5" style={{ backgroundColor: 'var(--border)' }} />
+          <div className="w-px h-5 mx-0.5 shrink-0" style={{ backgroundColor: 'var(--border)' }} />
 
           {/* Quick color swatches */}
-          <div className="flex items-center gap-1 px-1">
+          <div className="flex items-center gap-1 px-1 shrink-0">
             {palette.slice(0, 5).map((c) => {
               const selected = currentColor === c;
               return (
@@ -677,7 +761,7 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
                   type="button"
                   aria-label={`Color ${c}`}
                   onClick={() => (isInkTool ? setInkColor(c) : setHighlightColor(c))}
-                  className={`w-5 h-5 rounded-full cursor-pointer transition-transform ${
+                  className={`w-5 h-5 rounded-full cursor-pointer transition-transform shrink-0 ${
                     selected ? 'scale-110 ring-2 ring-offset-1' : 'opacity-85 hover:scale-105'
                   }`}
                   style={{ backgroundColor: c }}
@@ -686,7 +770,7 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
             })}
           </div>
 
-          <div className="w-px h-5 mx-0.5" style={{ backgroundColor: 'var(--border)' }} />
+          <div className="w-px h-5 mx-0.5 shrink-0" style={{ backgroundColor: 'var(--border)' }} />
 
           {/* Undo / Redo */}
           <button
@@ -714,10 +798,17 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
 
           {/* More annotation settings */}
           <button
+            ref={moreTriggerRef}
             type="button"
             aria-label="More annotation tools"
             title="Color picker, thickness, opacity & saved inks"
-            onClick={() => setMoreOpen((v) => !v)}
+            onClick={() => {
+              setMoreOpen((v) => {
+                const next = !v;
+                if (next) updateMoreMenuTop();
+                return next;
+              });
+            }}
             className={`${iconBtn(moreOpen)} gap-1 px-2`}
             style={iconBtnStyle(moreOpen)}
           >
@@ -725,7 +816,7 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
             <span>More</span>
           </button>
 
-          <div className="flex-1" />
+          <div className="flex-1 min-w-1" />
 
           <button
             type="button"
@@ -735,7 +826,7 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
               setMoreOpen(false);
               setActiveTool('cursor');
             }}
-            className="h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 cursor-pointer hover:opacity-80"
+            className="h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 cursor-pointer hover:opacity-80 shrink-0"
             style={{ color: 'var(--fg)' }}
           >
             <X className="w-3.5 h-3.5" />
@@ -745,10 +836,16 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
       )}
 
       {/* More settings popover */}
-      {annotationBarOpen && moreOpen && (
+      {annotationBarOpen && moreOpen && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed top-24 right-6 w-80 rounded-2xl border shadow-xl p-4 space-y-4 z-50"
-          style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border)' }}
+          ref={moreMenuRef}
+          className="no-print fixed right-2 sm:right-6 w-[min(20rem,calc(100vw-1rem))] max-h-[calc(100vh-7rem)] overflow-y-auto rounded-2xl border shadow-xl p-4 space-y-4 z-50"
+          style={{
+            top: `${moreMenuTop}px`,
+            maxHeight: `calc(100vh - ${moreMenuTop + 12}px)`,
+            backgroundColor: 'var(--bg-elevated)',
+            borderColor: 'var(--border)',
+          }}
         >
           <div className="flex items-center justify-between">
             <div className="text-sm font-semibold flex items-center gap-1.5">
@@ -786,7 +883,7 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
                     <button
                       type="button"
                       onClick={() => removeCustomColor(c)}
-                      className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-red-500 text-white text-[9px] hidden group-hover:flex items-center justify-center cursor-pointer"
+                      className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-500 text-white text-[10px] flex items-center justify-center cursor-pointer opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity"
                       aria-label={`Remove color ${c}`}
                     >
                       ×
@@ -932,7 +1029,8 @@ export const ReaderToolbar: React.FC<ReaderToolbarProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Hidden stamp file input */}

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Trash2, X } from 'lucide-react';
 import {
   type AnnotationTool,
@@ -34,7 +34,7 @@ interface AnnotationOverlayProps {
   onUpdateStroke: (s: StrokeAnnotation) => void;
   onDeleteStroke: (id: string) => void;
   onAddNote: (n: StickyNoteAnnotation) => void;
-  onUpdateNote: (n: StickyNoteAnnotation) => void;
+  onUpdateNote: (n: StickyNoteAnnotation, recordHistory?: boolean) => void;
   onDeleteNote: (id: string) => void;
   onAddStamp: (st: ImageStampAnnotation) => void;
   onUpdateStamp: (st: ImageStampAnnotation) => void;
@@ -123,12 +123,76 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
   const [draftEnd, setDraftEnd] = useState<NormPoint | null>(null);
   const [openNoteId, setOpenNoteId] = useState<string | null>(null);
   const [selectedStrokeId, setSelectedStrokeId] = useState<string | null>(null);
+  const [selectedStampId, setSelectedStampId] = useState<string | null>(null);
+  const [dragPreview, setDragPreview] = useState<
+    | { type: 'stroke'; stroke: StrokeAnnotation }
+    | { type: 'note'; note: StickyNoteAnnotation }
+    | { type: 'stamp'; stamp: ImageStampAnnotation }
+    | null
+  >(null);
+  const suppressNoteClickIdRef = useRef<string | null>(null);
   const dragRef = useRef<{
     type: 'stroke' | 'note' | 'stamp' | 'stamp-resize';
     id: string;
-    last: NormPoint;
-    orig?: StrokeAnnotation;
+    pointerId: number;
+    captureEl: Element | null;
+    startClient: { x: number; y: number };
+    startNorm: NormPoint;
+    moved: boolean;
+    origStroke?: StrokeAnnotation;
+    origNote?: StickyNoteAnnotation;
+    origStamp?: ImageStampAnnotation;
+    latestPreview?:
+      | { type: 'stroke'; stroke: StrokeAnnotation }
+      | { type: 'note'; note: StickyNoteAnnotation }
+      | { type: 'stamp'; stamp: ImageStampAnnotation };
   } | null>(null);
+
+  useEffect(() => {
+    if (!selectedStampId) return;
+    const onDocPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(`[data-stamp-id="${selectedStampId}"]`)) return;
+      setSelectedStampId(null);
+    };
+    document.addEventListener('pointerdown', onDocPointerDown);
+    return () => document.removeEventListener('pointerdown', onDocPointerDown);
+  }, [selectedStampId]);
+
+  const startDrag = (
+    e: React.PointerEvent,
+    payload:
+      | { type: 'stroke'; stroke: StrokeAnnotation }
+      | { type: 'note'; note: StickyNoteAnnotation }
+      | { type: 'stamp'; stamp: ImageStampAnnotation }
+      | { type: 'stamp-resize'; stamp: ImageStampAnnotation }
+  ) => {
+    const captureEl = e.currentTarget as Element;
+    try {
+      captureEl.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture is unavailable
+    }
+    const id =
+      payload.type === 'stroke'
+        ? payload.stroke.id
+        : payload.type === 'note'
+        ? payload.note.id
+        : payload.stamp.id;
+    dragRef.current = {
+      type: payload.type,
+      id,
+      pointerId: e.pointerId,
+      captureEl,
+      startClient: { x: e.clientX, y: e.clientY },
+      startNorm: toNorm(e),
+      moved: false,
+      origStroke: payload.type === 'stroke' ? payload.stroke : undefined,
+      origNote: payload.type === 'note' ? payload.note : undefined,
+      origStamp:
+        payload.type === 'stamp' || payload.type === 'stamp-resize' ? payload.stamp : undefined,
+    };
+  };
 
   const isInteractiveOverlay =
     activeTool === 'pen' ||
@@ -212,6 +276,7 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
 
     if (activeTool === 'select') {
       setSelectedStrokeId(null);
+      setSelectedStampId(null);
     }
   };
 
@@ -219,41 +284,57 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
     const pt = toNorm(e);
     onCursorMove?.(pt);
 
-    if (dragRef.current) {
-      const dx = pt.x - dragRef.current.last.x;
-      const dy = pt.y - dragRef.current.last.y;
-      dragRef.current.last = pt;
+    const drag = dragRef.current;
+    if (drag) {
+      const distPx = Math.hypot(e.clientX - drag.startClient.x, e.clientY - drag.startClient.y);
+      if (!drag.moved && distPx <= 4) {
+        return;
+      }
+      drag.moved = true;
 
-      if (dragRef.current.type === 'stroke') {
-        const s = strokes.find((st) => st.id === dragRef.current!.id);
-        if (s) onUpdateStroke(translateStroke(s, dx, dy));
-      } else if (dragRef.current.type === 'note') {
-        const n = notes.find((nt) => nt.id === dragRef.current!.id);
-        if (n) {
-          onUpdateNote({
-            ...n,
-            x: clamp(n.x + dx, 0, 0.96),
-            y: clamp(n.y + dy, 0, 0.96),
-          });
-        }
-      } else if (dragRef.current.type === 'stamp') {
-        const st = stamps.find((item) => item.id === dragRef.current!.id);
-        if (st) {
-          onUpdateStamp({
-            ...st,
-            x: clamp(st.x + dx, 0, 1 - st.w),
-            y: clamp(st.y + dy, 0, 1 - st.h),
-          });
-        }
-      } else if (dragRef.current.type === 'stamp-resize') {
-        const st = stamps.find((item) => item.id === dragRef.current!.id);
-        if (st) {
-          onUpdateStamp({
-            ...st,
-            w: clamp(st.w + dx, 0.05, 1 - st.x),
-            h: clamp(st.h + dy, 0.04, 1 - st.y),
-          });
-        }
+      const dx = pt.x - drag.startNorm.x;
+      const dy = pt.y - drag.startNorm.y;
+
+      if (drag.type === 'stroke' && drag.origStroke) {
+        const nextPreview = {
+          type: 'stroke' as const,
+          stroke: translateStroke(drag.origStroke, dx, dy),
+        };
+        drag.latestPreview = nextPreview;
+        setDragPreview(nextPreview);
+      } else if (drag.type === 'note' && drag.origNote) {
+        const nextPreview = {
+          type: 'note' as const,
+          note: {
+            ...drag.origNote,
+            x: clamp(drag.origNote.x + dx, 0, 0.96),
+            y: clamp(drag.origNote.y + dy, 0, 0.96),
+          },
+        };
+        drag.latestPreview = nextPreview;
+        setDragPreview(nextPreview);
+      } else if (drag.type === 'stamp' && drag.origStamp) {
+        const nextPreview = {
+          type: 'stamp' as const,
+          stamp: {
+            ...drag.origStamp,
+            x: clamp(drag.origStamp.x + dx, 0, 1 - drag.origStamp.w),
+            y: clamp(drag.origStamp.y + dy, 0, 1 - drag.origStamp.h),
+          },
+        };
+        drag.latestPreview = nextPreview;
+        setDragPreview(nextPreview);
+      } else if (drag.type === 'stamp-resize' && drag.origStamp) {
+        const nextPreview = {
+          type: 'stamp' as const,
+          stamp: {
+            ...drag.origStamp,
+            w: clamp(drag.origStamp.w + dx, 0.05, 1 - drag.origStamp.x),
+            h: clamp(drag.origStamp.h + dy, 0.04, 1 - drag.origStamp.y),
+          },
+        };
+        drag.latestPreview = nextPreview;
+        setDragPreview(nextPreview);
       }
       return;
     }
@@ -265,9 +346,39 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
     }
   };
 
+  const finishDrag = () => {
+    const drag = dragRef.current;
+    if (!drag) return false;
+    try {
+      if (drag.captureEl?.hasPointerCapture?.(drag.pointerId)) {
+        drag.captureEl.releasePointerCapture(drag.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    if (drag.moved && drag.latestPreview) {
+      if (drag.latestPreview.type === 'note') {
+        const noteId = drag.id;
+        suppressNoteClickIdRef.current = noteId;
+        window.setTimeout(() => {
+          if (suppressNoteClickIdRef.current === noteId) {
+            suppressNoteClickIdRef.current = null;
+          }
+        }, 60);
+        onUpdateNote(drag.latestPreview.note, true);
+      } else if (drag.latestPreview.type === 'stroke') {
+        onUpdateStroke(drag.latestPreview.stroke);
+      } else if (drag.latestPreview.type === 'stamp') {
+        onUpdateStamp(drag.latestPreview.stamp);
+      }
+    }
+    dragRef.current = null;
+    setDragPreview(null);
+    return true;
+  };
+
   const handlePointerUp = () => {
-    if (dragRef.current) {
-      dragRef.current = null;
+    if (finishDrag()) {
       return;
     }
 
@@ -334,6 +445,13 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
     setDraftEnd(null);
   };
 
+  const handlePointerCancel = () => {
+    finishDrag();
+    setDraftPoints(null);
+    setDraftStart(null);
+    setDraftEnd(null);
+  };
+
   const cursorClass =
     activeTool === 'pen' ||
     activeTool === 'highlighter' ||
@@ -358,6 +476,7 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
       className={`absolute inset-0 ${cursorClass}`}
       style={{
         zIndex: isInteractiveOverlay ? 10 : 3,
@@ -434,7 +553,11 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
         })}
 
         {/* Saved Strokes & Shapes */}
-        {strokes.map((s) => {
+        {strokes.map((rawStroke) => {
+          const s =
+            dragPreview?.type === 'stroke' && dragPreview.stroke.id === rawStroke.id
+              ? dragPreview.stroke
+              : rawStroke;
           const isSelected = selectedStrokeId === s.id;
           const sw = Math.max(0.22, s.strokeWidth * 0.16);
           const interactive = activeTool === 'eraser' || activeTool === 'select';
@@ -454,7 +577,7 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
                 } else if (activeTool === 'select') {
                   e.stopPropagation();
                   setSelectedStrokeId(s.id);
-                  dragRef.current = { type: 'stroke', id: s.id, last: toNorm(e), orig: s };
+                  startDrag(e, { type: 'stroke', stroke: s });
                 }
               }}
             >
@@ -582,7 +705,10 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
 
       {/* Delete selected stroke button */}
       {selectedStrokeId && activeTool === 'select' && (() => {
-        const s = strokes.find((item) => item.id === selectedStrokeId);
+        const s =
+          dragPreview?.type === 'stroke' && dragPreview.stroke.id === selectedStrokeId
+            ? dragPreview.stroke
+            : strokes.find((item) => item.id === selectedStrokeId);
         const bbox = s ? getStrokeBBox(s) : null;
         if (!bbox) return null;
         return (
@@ -607,59 +733,86 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
       })()}
 
       {/* Image Stamps */}
-      {stamps.map((st) => (
-        <div
-          key={st.id}
-          data-overlay-control="true"
-          className="absolute group pointer-events-auto"
-          style={{
-            left: `${st.x * 100}%`,
-            top: `${st.y * 100}%`,
-            width: `${st.w * 100}%`,
-            height: `${st.h * 100}%`,
-            zIndex: 15,
-          }}
-          onPointerDown={(e) => {
-            if (activeTool === 'eraser') {
-              e.stopPropagation();
-              onDeleteStamp(st.id);
-              return;
-            }
-            if (activeTool === 'select' || activeTool === 'cursor') {
-              e.stopPropagation();
-              dragRef.current = { type: 'stamp', id: st.id, last: toNorm(e) };
-            }
-          }}
-        >
-          <img
-            src={st.dataUrl}
-            alt="Stamp"
-            draggable={false}
-            className="w-full h-full object-contain rounded border border-transparent group-hover:border-blue-500 cursor-move"
-          />
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onDeleteStamp(st.id);
-            }}
-            className="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-red-500 text-white hidden group-hover:flex items-center justify-center shadow cursor-pointer"
-            title="Remove stamp"
-          >
-            <X className="w-3 h-3" />
-          </button>
+      {stamps.map((rawStamp) => {
+        const st =
+          dragPreview?.type === 'stamp' && dragPreview.stamp.id === rawStamp.id
+            ? dragPreview.stamp
+            : rawStamp;
+        const isStampSelected = selectedStampId === st.id;
+        return (
           <div
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              dragRef.current = { type: 'stamp-resize', id: st.id, last: toNorm(e) };
+            key={st.id}
+            data-overlay-control="true"
+            data-stamp-id={st.id}
+            className="absolute group pointer-events-auto"
+            style={{
+              left: `${st.x * 100}%`,
+              top: `${st.y * 100}%`,
+              width: `${st.w * 100}%`,
+              height: `${st.h * 100}%`,
+              zIndex: isStampSelected ? 22 : 15,
+              touchAction: 'none',
             }}
-            className="absolute bottom-0 right-0 w-3 h-3 bg-blue-500 rounded-tl cursor-nwse-resize hidden group-hover:block"
-          />
-        </div>
-      ))}
+            onPointerDown={(e) => {
+              if (activeTool === 'eraser') {
+                e.stopPropagation();
+                onDeleteStamp(st.id);
+                return;
+              }
+              if (activeTool === 'select' || activeTool === 'cursor') {
+                e.stopPropagation();
+                setSelectedStampId(st.id);
+                startDrag(e, { type: 'stamp', stamp: st });
+              }
+            }}
+          >
+            <img
+              src={st.dataUrl}
+              alt="Stamp"
+              draggable={false}
+              className={`w-full h-full object-contain rounded border cursor-move ${
+                isStampSelected
+                  ? 'border-blue-500'
+                  : 'border-transparent group-hover:border-blue-500'
+              }`}
+            />
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDeleteStamp(st.id);
+                if (selectedStampId === st.id) setSelectedStampId(null);
+              }}
+              className={`absolute -top-2 -right-2 w-6 h-6 sm:w-5 sm:h-5 rounded-full bg-red-500 text-white ${
+                isStampSelected ? 'flex' : 'hidden group-hover:flex'
+              } items-center justify-center shadow cursor-pointer`}
+              title="Remove stamp"
+              aria-label="Remove stamp"
+            >
+              <X className="w-3 h-3" />
+            </button>
+            <div
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                setSelectedStampId(st.id);
+                startDrag(e, { type: 'stamp-resize', stamp: st });
+              }}
+              className={`absolute bottom-0 right-0 w-4 h-4 sm:w-3 sm:h-3 bg-blue-500 rounded-tl cursor-nwse-resize ${
+                isStampSelected ? 'block' : 'hidden group-hover:block'
+              }`}
+              title="Resize stamp"
+            />
+          </div>
+        );
+      })}
 
       {/* Sticky notes */}
-      {notes.map((n) => {
+      {notes.map((rawNote) => {
+        const n =
+          dragPreview?.type === 'note' && dragPreview.note.id === rawNote.id
+            ? dragPreview.note
+            : rawNote;
         const isOpen = openNoteId === n.id;
         const isFlash = flashNoteId === n.id;
         return (
@@ -675,20 +828,28 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
           >
             <button
               type="button"
-              onClick={() => setOpenNoteId(isOpen ? null : n.id)}
+              onClick={() => {
+                if (suppressNoteClickIdRef.current === n.id) {
+                  suppressNoteClickIdRef.current = null;
+                  return;
+                }
+                setOpenNoteId(isOpen ? null : n.id);
+              }}
               onPointerDown={(e) => {
                 if (activeTool === 'eraser') {
                   e.stopPropagation();
                   onDeleteNote(n.id);
                   return;
                 }
-                dragRef.current = { type: 'note', id: n.id, last: toNorm(e) };
+                e.stopPropagation();
+                startDrag(e, { type: 'note', note: n });
               }}
               className="w-7 h-7 rounded-lg shadow-md border flex items-center justify-center text-[11px] font-bold cursor-grab active:cursor-grabbing"
               style={{
                 backgroundColor: n.color || '#fef08a',
                 borderColor: 'rgba(120, 90, 20, 0.35)',
                 color: '#3f300a',
+                touchAction: 'none',
               }}
               title={n.text || 'Sticky note (click to edit)'}
             >
@@ -697,6 +858,7 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
 
             {isOpen && (
               <div
+                onPointerDown={(e) => e.stopPropagation()}
                 className="absolute top-8 left-0 w-60 rounded-xl shadow-xl border p-2.5 space-y-2"
                 style={{
                   backgroundColor: n.color || '#fef08a',
@@ -732,7 +894,7 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
                   autoFocus
                   rows={4}
                   value={n.text}
-                  onChange={(e) => onUpdateNote({ ...n, text: e.target.value })}
+                  onChange={(e) => onUpdateNote({ ...n, text: e.target.value }, false)}
                   placeholder="Write your note..."
                   className="w-full text-xs bg-white/50 rounded-lg p-1.5 outline-none resize-none"
                 />

@@ -9,7 +9,9 @@ import {
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import {
   buildRoomInviteSvg,
+  clearCachedRoomMessages,
   generateRoomCode,
+  getCachedRoomMessages,
   RoomChannel,
   type RoomConnectionStatus,
   type RoomMessage,
@@ -50,6 +52,7 @@ export const RoomsView: React.FC = () => {
     const ch = new RoomChannel(activeRoomCode, currentPage, activeRoomRole, wsUrl || undefined);
     channelRef.current = ch;
     setPeers([ch.me]);
+    setMessages(getCachedRoomMessages(activeRoomCode));
     const unsubStatus = ch.onStatus(setConnStatus);
 
     const unsub = ch.onEvent((ev) => {
@@ -64,7 +67,9 @@ export const RoomsView: React.FC = () => {
       } else if (ev.type === 'leave') {
         setPeers((prev) => prev.filter((p) => p.id !== ev.peerId));
       } else if (ev.type === 'chat') {
-        setMessages((prev) => [...prev, ev.message]);
+        setMessages((prev) =>
+          prev.some((m) => m.id === ev.message.id) ? prev : [...prev, ev.message]
+        );
       }
     });
 
@@ -111,7 +116,7 @@ export const RoomsView: React.FC = () => {
       page: currentPage,
       createdAt: Date.now(),
     };
-    setMessages((prev) => [...prev, msg]);
+    setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
     channelRef.current.broadcast({ type: 'chat', message: msg });
     setChatInput('');
   };
@@ -237,7 +242,10 @@ export const RoomsView: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveRoomCode(null)}
+                  onClick={() => {
+                    clearCachedRoomMessages(activeRoomCode);
+                    setActiveRoomCode(null);
+                  }}
                   className="px-3 py-2 rounded-lg text-xs font-medium border inline-flex items-center gap-1 cursor-pointer"
                   style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
                 >

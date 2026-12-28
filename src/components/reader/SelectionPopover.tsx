@@ -45,19 +45,20 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   onSpeak,
   onClose,
 }) => {
-  const safeLeft = Math.max(12, Math.min(window.innerWidth - 360, x - 160));
-  const safeTop = Math.max(60, y - 92);
+  const popWidth = Math.min(340, Math.max(240, window.innerWidth - 24));
+  const safeLeft = Math.max(12, Math.min(window.innerWidth - popWidth - 12, x - popWidth / 2));
+  const safeTop = Math.max(56, Math.min(window.innerHeight - 160, y - 96));
 
   return (
     <div
-      className="no-print fixed z-50 rounded-2xl border shadow-xl p-2 space-y-1.5 w-[340px]"
+      className="no-print fixed z-50 rounded-2xl border shadow-xl p-2 space-y-1.5 w-[min(340px,calc(100vw-24px))]"
       style={{
         left: `${safeLeft}px`,
         top: `${safeTop}px`,
         backgroundColor: 'var(--bg-elevated)',
         borderColor: 'var(--border)',
       }}
-      onMouseDown={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
     >
       {/* Row 1: Highlight colors + underline + strike + note */}
       <div className="flex items-center gap-1.5 px-1">

@@ -124,7 +124,10 @@ export const AppSidebar: React.FC = () => {
       <nav className="flex-1 p-2 space-y-1 overflow-y-auto">
         <button
           type="button"
-          onClick={() => setCommandPaletteOpen(true)}
+          onClick={() => {
+            setCommandPaletteOpen(true);
+            setMobileNavOpen(false);
+          }}
           title="Command palette (Ctrl+K)"
           className="w-full flex items-center gap-2 px-2.5 py-2 mb-1.5 rounded-lg border text-xs transition cursor-pointer"
           style={{
@@ -134,7 +137,7 @@ export const AppSidebar: React.FC = () => {
           }}
         >
           <Search className="w-3.5 h-3.5 shrink-0" />
-          {!sidebarCollapsed && (
+          {(!sidebarCollapsed || mobileNavOpen) && (
             <>
               <span className="flex-1 text-left truncate">Quick jump...</span>
               <kbd className="px-1 py-0.5 rounded text-[10px] border" style={{ borderColor: 'var(--border)' }}>
@@ -144,7 +147,7 @@ export const AppSidebar: React.FC = () => {
           )}
         </button>
 
-        {!sidebarCollapsed && (
+        {(!sidebarCollapsed || mobileNavOpen) && (
           <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--fg-muted)' }}>
             Workspace
           </div>
@@ -206,6 +209,7 @@ export const AppSidebar: React.FC = () => {
               if (activeDocId) {
                 setView('reader');
                 setStudySubTab('timer');
+                setMobileNavOpen(false);
               }
             }}
             className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-mono font-semibold mt-3 cursor-pointer"
@@ -213,7 +217,7 @@ export const AppSidebar: React.FC = () => {
             title="Focus Timer running"
           >
             <Timer className="w-4 h-4 shrink-0 animate-pulse" />
-            {!sidebarCollapsed && (
+            {(!sidebarCollapsed || mobileNavOpen) && (
               <span>
                 {String(mins).padStart(2, '0')}:{String(secs).padStart(2, '0')} Focus
               </span>
@@ -238,7 +242,7 @@ export const AppSidebar: React.FC = () => {
           ) : (
             <Sparkles className="w-4 h-4 shrink-0" />
           )}
-          {!sidebarCollapsed && <span className="capitalize">Theme: {theme}</span>}
+          {(!sidebarCollapsed || mobileNavOpen) && <span className="capitalize">Theme: {theme}</span>}
         </button>
 
         <button

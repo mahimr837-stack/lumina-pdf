@@ -113,10 +113,23 @@ export const ReaderRightPanel: React.FC<ReaderRightPanelProps> = ({
   const [tagDrafts, setTagDrafts] = useState<Record<string, string>>({});
   const [listening, setListening] = useState(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const recognitionRef = useRef<{ stop?: () => void; abort?: () => void } | null>(null);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chats.length, lumiBusy]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.abort?.();
+        recognitionRef.current?.stop?.();
+      } catch {
+        // ignore cleanup errors
+      }
+      recognitionRef.current = null;
+    };
+  }, []);
 
   const handleAsk = (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -127,23 +140,29 @@ export const ReaderRightPanel: React.FC<ReaderRightPanelProps> = ({
   };
 
   const toggleVoiceInput = () => {
+    if (listening && recognitionRef.current) {
+      try {
+        recognitionRef.current.stop?.();
+      } catch {
+        // ignore
+      }
+      setListening(false);
+      return;
+    }
+
+    type SRInstance = {
+      lang: string;
+      interimResults: boolean;
+      onresult: (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+      onend: () => void;
+      onerror: () => void;
+      start: () => void;
+      stop?: () => void;
+      abort?: () => void;
+    };
     const win = window as unknown as {
-      SpeechRecognition?: new () => {
-        lang: string;
-        interimResults: boolean;
-        onresult: (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
-        onend: () => void;
-        onerror: () => void;
-        start: () => void;
-      };
-      webkitSpeechRecognition?: new () => {
-        lang: string;
-        interimResults: boolean;
-        onresult: (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
-        onend: () => void;
-        onerror: () => void;
-        start: () => void;
-      };
+      SpeechRecognition?: new () => SRInstance;
+      webkitSpeechRecognition?: new () => SRInstance;
     };
     const SR = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!SR) {
@@ -153,14 +172,26 @@ export const ReaderRightPanel: React.FC<ReaderRightPanelProps> = ({
     const rec = new SR();
     rec.lang = 'en-US';
     rec.interimResults = false;
+    recognitionRef.current = rec;
     setListening(true);
     rec.onresult = (ev) => {
       const transcript = ev.results?.[0]?.[0]?.transcript || '';
       if (transcript) setPrompt((p) => (p ? `${p} ${transcript}` : transcript));
     };
-    rec.onend = () => setListening(false);
-    rec.onerror = () => setListening(false);
-    rec.start();
+    rec.onend = () => {
+      setListening(false);
+      if (recognitionRef.current === rec) recognitionRef.current = null;
+    };
+    rec.onerror = () => {
+      setListening(false);
+      if (recognitionRef.current === rec) recognitionRef.current = null;
+    };
+    try {
+      rec.start();
+    } catch {
+      setListening(false);
+      recognitionRef.current = null;
+    }
   };
 
   const tabs: Array<{ id: RightPanelTab; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }> = [
@@ -192,7 +223,7 @@ export const ReaderRightPanel: React.FC<ReaderRightPanelProps> = ({
     <>
       {onClose && (
         <div
-          className="no-print md:hidden fixed inset-0 z-30 bg-black/40"
+          className="no-print md:hidden fixed inset-0 z-20 bg-black/40"
           onClick={onClose}
         />
       )}
@@ -375,7 +406,7 @@ export const ReaderRightPanel: React.FC<ReaderRightPanelProps> = ({
               placeholder={`Ask about page ${currentPage}...`}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              className="flex-1 h-8 px-2.5 rounded-lg border text-xs outline-none"
+              className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border text-xs outline-none"
               style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--fg)' }}
             />
             <button

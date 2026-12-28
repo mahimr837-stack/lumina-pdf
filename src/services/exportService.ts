@@ -1,4 +1,4 @@
-import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import { degrees, PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import JSZip from 'jszip';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type {
@@ -124,11 +124,42 @@ function drawPaperPattern(
   }
 }
 
+function toPdfPoint(
+  vx: number,
+  vy: number,
+  width: number,
+  height: number,
+  totalRot: number
+): { x: number; y: number } {
+  const rot = ((totalRot % 360) + 360) % 360;
+  if (rot === 90) return { x: vy * width, y: vx * height };
+  if (rot === 180) return { x: (1 - vx) * width, y: vy * height };
+  if (rot === 270) return { x: (1 - vy) * width, y: (1 - vx) * height };
+  return { x: vx * width, y: (1 - vy) * height };
+}
+
+function toPdfRect(
+  vx: number,
+  vy: number,
+  vw: number,
+  vh: number,
+  width: number,
+  height: number,
+  totalRot: number
+): { x: number; y: number; w: number; h: number } {
+  const rot = ((totalRot % 360) + 360) % 360;
+  if (rot === 90) return { x: vy * width, y: vx * height, w: vh * width, h: vw * height };
+  if (rot === 180) return { x: (1 - vx - vw) * width, y: vy * height, w: vw * width, h: vh * height };
+  if (rot === 270) return { x: (1 - vy - vh) * width, y: (1 - vx - vw) * height, w: vh * width, h: vw * height };
+  return { x: vx * width, y: (1 - vy - vh) * height, w: vw * width, h: vh * height };
+}
+
 function drawStrokeOnPdfPage(
   page: ReturnType<PDFDocument['addPage']>,
   stroke: StrokeAnnotation,
   width: number,
-  height: number
+  height: number,
+  totalRot = 0
 ) {
   const c = hexToRgb(stroke.color);
   const color = rgb(c.r, c.g, c.b);
@@ -137,11 +168,11 @@ function drawStrokeOnPdfPage(
 
   if (stroke.kind === 'ink' && stroke.points && stroke.points.length > 1) {
     for (let i = 1; i < stroke.points.length; i++) {
-      const p1 = stroke.points[i - 1];
-      const p2 = stroke.points[i];
+      const p1 = toPdfPoint(stroke.points[i - 1].x, stroke.points[i - 1].y, width, height, totalRot);
+      const p2 = toPdfPoint(stroke.points[i].x, stroke.points[i].y, width, height, totalRot);
       page.drawLine({
-        start: { x: p1.x * width, y: height - p1.y * height },
-        end: { x: p2.x * width, y: height - p2.y * height },
+        start: p1,
+        end: p2,
         thickness,
         color,
         opacity,
@@ -151,10 +182,12 @@ function drawStrokeOnPdfPage(
   }
 
   if (stroke.start && stroke.end) {
-    const x1 = stroke.start.x * width;
-    const y1 = height - stroke.start.y * height;
-    const x2 = stroke.end.x * width;
-    const y2 = height - stroke.end.y * height;
+    const p1 = toPdfPoint(stroke.start.x, stroke.start.y, width, height, totalRot);
+    const p2 = toPdfPoint(stroke.end.x, stroke.end.y, width, height, totalRot);
+    const x1 = p1.x;
+    const y1 = p1.y;
+    const x2 = p2.x;
+    const y2 = p2.y;
 
     if (stroke.kind === 'rect') {
       page.drawRectangle({
@@ -225,15 +258,43 @@ function wrapText(text: string, maxChars: number): string[] {
   return lines;
 }
 
-function dataUrlToBytes(dataUrl: string): { bytes: Uint8Array; isPng: boolean } {
-  const [header, b64] = dataUrl.split(',');
-  const isPng = header.includes('png');
+function decodeBase64Bytes(b64: string): Uint8Array {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) {
     bytes[i] = bin.charCodeAt(i);
   }
-  return { bytes, isPng };
+  return bytes;
+}
+
+async function normalizeDataUrlForPdf(
+  dataUrl: string
+): Promise<{ bytes: Uint8Array; isPng: boolean }> {
+  const [header, b64] = dataUrl.split(',');
+  const lowerHeader = (header || '').toLowerCase();
+  if (lowerHeader.includes('image/png')) {
+    return { bytes: decodeBase64Bytes(b64), isPng: true };
+  }
+  if (lowerHeader.includes('image/jpeg') || lowerHeader.includes('image/jpg')) {
+    return { bytes: decodeBase64Bytes(b64), isPng: false };
+  }
+
+  // Convert WebP, GIF, SVG, etc. via offscreen canvas to PNG
+  const pngDataUrl = await new Promise<string>((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, img.naturalWidth || img.width || 400);
+      canvas.height = Math.max(1, img.naturalHeight || img.height || 300);
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/png'));
+    };
+    img.onerror = () => reject(new Error('Invalid stamp image'));
+    img.src = dataUrl;
+  });
+  const [, pngB64] = pngDataUrl.split(',');
+  return { bytes: decodeBase64Bytes(pngB64), isPng: true };
 }
 
 function sanitizePdfText(text: string): string {
@@ -267,10 +328,20 @@ export async function exportFlattenedPdf(
   const originalPages = pdfDoc.getPages();
 
   // Draw annotations onto original pages
+  const pageVisualSizes: Array<{ width: number; height: number }> = [];
   for (let idx = 0; idx < originalPages.length; idx++) {
     const pageNum = idx + 1;
     const page = originalPages[idx];
     const { width, height } = page.getSize();
+    const baseRot = ((page.getRotation().angle % 360) + 360) % 360;
+    const userRot = doc.rotations?.[pageNum] || 0;
+    const totalRot = ((baseRot + userRot) % 360 + 360) % 360;
+    if (userRot) {
+      page.setRotation(degrees(totalRot));
+    }
+    const visWidth = totalRot === 90 || totalRot === 270 ? height : width;
+    const visHeight = totalRot === 90 || totalRot === 270 ? width : height;
+    pageVisualSizes.push({ width: visWidth, height: visHeight });
 
     // Highlights, underlines, strikes, region highlights
     if (options.includeHighlights) {
@@ -279,36 +350,35 @@ export async function exportFlattenedPdf(
         const c = hexToRgb(h.color);
         const color = rgb(c.r, c.g, c.b);
         for (const rect of h.rects) {
-          const x = rect.x * width;
-          const y = height - (rect.y + rect.h) * height;
-          const w = rect.w * width;
-          const rH = rect.h * height;
           if (h.kind === 'highlight' || h.kind === 'region') {
+            const box = toPdfRect(rect.x, rect.y, rect.w, rect.h, width, height, totalRot);
             page.drawRectangle({
-              x,
-              y,
-              width: w,
-              height: rH,
+              x: box.x,
+              y: box.y,
+              width: box.w,
+              height: box.h,
               color,
               opacity: h.kind === 'region' ? Math.min(0.32, h.opacity) : Math.min(0.42, h.opacity),
               borderColor: h.kind === 'region' ? color : undefined,
               borderWidth: h.kind === 'region' ? 1.2 : 0,
             });
           } else if (h.kind === 'underline') {
-            page.drawRectangle({
-              x,
-              y: y - 1,
-              width: w,
-              height: 1.6,
+            const start = toPdfPoint(rect.x, rect.y + rect.h, width, height, totalRot);
+            const end = toPdfPoint(rect.x + rect.w, rect.y + rect.h, width, height, totalRot);
+            page.drawLine({
+              start,
+              end,
+              thickness: 1.6,
               color,
               opacity: Math.max(0.75, h.opacity),
             });
           } else if (h.kind === 'strike') {
-            page.drawRectangle({
-              x,
-              y: y + rH * 0.45,
-              width: w,
-              height: 1.5,
+            const start = toPdfPoint(rect.x, rect.y + rect.h * 0.52, width, height, totalRot);
+            const end = toPdfPoint(rect.x + rect.w, rect.y + rect.h * 0.52, width, height, totalRot);
+            page.drawLine({
+              start,
+              end,
+              thickness: 1.5,
               color,
               opacity: Math.max(0.75, h.opacity),
             });
@@ -321,7 +391,7 @@ export async function exportFlattenedPdf(
     if (options.includeStrokes) {
       const pageStrokes = strokes.filter((s) => s.page === pageNum && !s.surfaceId);
       for (const s of pageStrokes) {
-        drawStrokeOnPdfPage(page, s, width, height);
+        drawStrokeOnPdfPage(page, s, width, height, totalRot);
       }
     }
 
@@ -330,13 +400,15 @@ export async function exportFlattenedPdf(
       const pageStamps = stamps.filter((st) => st.page === pageNum);
       for (const st of pageStamps) {
         try {
-          const { bytes, isPng } = dataUrlToBytes(st.dataUrl);
+          const { bytes, isPng } = await normalizeDataUrlForPdf(st.dataUrl);
           const embedded = isPng ? await pdfDoc.embedPng(bytes) : await pdfDoc.embedJpg(bytes);
+          const anchor = toPdfPoint(st.x, st.y + st.h, width, height, totalRot);
           page.drawImage(embedded, {
-            x: st.x * width,
-            y: height - (st.y + st.h) * height,
-            width: st.w * width,
-            height: st.h * height,
+            x: anchor.x,
+            y: anchor.y,
+            width: st.w * visWidth,
+            height: st.h * visHeight,
+            rotate: totalRot ? degrees(totalRot) : undefined,
           });
         } catch {
           // Skip invalid stamp image bytes
@@ -349,51 +421,77 @@ export async function exportFlattenedPdf(
       const pageNotes = notes.filter((n) => n.page === pageNum);
       for (const n of pageNotes) {
         const c = hexToRgb(n.color || '#fef08a');
-        const nx = Math.max(8, Math.min(width - 150, n.x * width));
-        const ny = Math.max(40, Math.min(height - 20, height - n.y * height));
+        const nx = Math.max(8, Math.min(visWidth - 150, n.x * visWidth));
+        const ny = Math.max(40, Math.min(visHeight - 20, visHeight - n.y * visHeight));
         const safeLines = wrapText(sanitizePdfText(n.text || 'Note'), 26).slice(0, 6);
         const boxW = 142;
         const lineH = 9.5;
         const boxH = Math.max(26, safeLines.length * lineH + 14);
         const drawY = Math.max(8, ny - boxH);
 
+        const boxAnchor = toPdfPoint(
+          nx / visWidth,
+          1 - drawY / visHeight,
+          width,
+          height,
+          totalRot
+        );
         page.drawRectangle({
-          x: nx,
-          y: drawY,
+          x: boxAnchor.x,
+          y: boxAnchor.y,
           width: boxW,
           height: boxH,
           color: rgb(c.r, c.g, c.b),
           opacity: 0.92,
           borderColor: rgb(0.35, 0.3, 0.15),
           borderWidth: 0.7,
+          rotate: totalRot ? degrees(totalRot) : undefined,
         });
+
+        const titlePos = toPdfPoint(
+          (nx + 5) / visWidth,
+          1 - (drawY + boxH - 9) / visHeight,
+          width,
+          height,
+          totalRot
+        );
         page.drawText(n.origin === 'ai' ? 'AI Note' : 'Note', {
-          x: nx + 5,
-          y: drawY + boxH - 9,
+          x: titlePos.x,
+          y: titlePos.y,
           size: 6.5,
           font: boldFont,
           color: rgb(0.2, 0.18, 0.12),
+          rotate: totalRot ? degrees(totalRot) : undefined,
         });
         safeLines.forEach((line, li) => {
+          const linePos = toPdfPoint(
+            (nx + 5) / visWidth,
+            1 - (drawY + boxH - 18 - li * lineH) / visHeight,
+            width,
+            height,
+            totalRot
+          );
           page.drawText(line, {
-            x: nx + 5,
-            y: drawY + boxH - 18 - li * lineH,
+            x: linePos.x,
+            y: linePos.y,
             size: 7.2,
             font,
             color: rgb(0.15, 0.15, 0.15),
+            rotate: totalRot ? degrees(totalRot) : undefined,
           });
         });
       }
     }
   }
 
-  // Insert blank pages in reverse order so indices stay stable
+  // Insert blank pages in reverse order so indices stay stable while preserving same-afterPage order
   if (options.includeBlankPages && doc.blankPages?.length) {
-    const sorted = [...doc.blankPages].sort((a, b) => b.afterPage - a.afterPage);
-    for (const bp of sorted) {
+    const orderedReverse = [...doc.blankPages]
+      .sort((a, b) => a.afterPage - b.afterPage)
+      .reverse();
+    for (const bp of orderedReverse) {
       const insertAt = Math.min(pdfDoc.getPageCount(), Math.max(0, bp.afterPage));
-      const refPage = originalPages[Math.max(0, bp.afterPage - 1)];
-      const size = refPage ? refPage.getSize() : { width: 612, height: 792 };
+      const size = pageVisualSizes[Math.max(0, bp.afterPage - 1)] || { width: 612, height: 792 };
       const blankPage = pdfDoc.insertPage(insertAt, [size.width, size.height]);
       drawPaperPattern(blankPage, bp.paper, size.width, size.height);
       if (options.includeStrokes) {
@@ -556,6 +654,131 @@ export function exportMarkdownDigest(
   return new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
 }
 
+function drawPaperPatternCanvas(
+  ctx: CanvasRenderingContext2D,
+  paper: PaperStyle,
+  width: number,
+  height: number,
+  scale = 1.8
+) {
+  ctx.save();
+  ctx.fillStyle = paper === 'engineering' ? '#f5faf8' : '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+
+  if (paper === 'ruled') {
+    const step = 28 * scale;
+    ctx.strokeStyle = 'rgba(59, 92, 219, 0.2)';
+    ctx.lineWidth = 1;
+    for (let y = 48 * scale; y < height - 32 * scale; y += step) {
+      ctx.beginPath();
+      ctx.moveTo(28 * scale, y);
+      ctx.lineTo(width - 28 * scale, y);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(217, 71, 71, 0.22)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(64 * scale, 24 * scale);
+    ctx.lineTo(64 * scale, height - 24 * scale);
+    ctx.stroke();
+  } else if (paper === 'grid') {
+    const step = 22 * scale;
+    ctx.strokeStyle = 'rgba(102, 102, 102, 0.16)';
+    ctx.lineWidth = 0.8;
+    for (let x = step; x < width; x += step) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, height);
+      ctx.stroke();
+    }
+    for (let y = step; y < height; y += step) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(width, y);
+      ctx.stroke();
+    }
+  } else if (paper === 'engineering') {
+    const step = 18 * scale;
+    for (let i = 1, x = step; x < width; i++, x += step) {
+      const major = i % 5 === 0;
+      ctx.strokeStyle = major ? 'rgba(15, 118, 110, 0.26)' : 'rgba(15, 118, 110, 0.12)';
+      ctx.lineWidth = major ? 1.2 : 0.7;
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, height);
+      ctx.stroke();
+    }
+    for (let i = 1, y = step; y < height; i++, y += step) {
+      const major = i % 5 === 0;
+      ctx.strokeStyle = major ? 'rgba(15, 118, 110, 0.26)' : 'rgba(15, 118, 110, 0.12)';
+      ctx.lineWidth = major ? 1.2 : 0.7;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(width, y);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawStrokesOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  pageStrokes: StrokeAnnotation[],
+  width: number,
+  height: number
+) {
+  for (const s of pageStrokes) {
+    ctx.save();
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = s.strokeWidth * 1.6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.globalAlpha = s.opacity ?? 1;
+    if (s.kind === 'ink' && s.points && s.points.length > 1) {
+      ctx.beginPath();
+      ctx.moveTo(s.points[0].x * width, s.points[0].y * height);
+      for (let i = 1; i < s.points.length; i++) {
+        ctx.lineTo(s.points[i].x * width, s.points[i].y * height);
+      }
+      ctx.stroke();
+    } else if (s.start && s.end) {
+      const x1 = s.start.x * width;
+      const y1 = s.start.y * height;
+      const x2 = s.end.x * width;
+      const y2 = s.end.y * height;
+      if (s.kind === 'rect') {
+        ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
+      } else if (s.kind === 'ellipse') {
+        ctx.beginPath();
+        ctx.ellipse(
+          (x1 + x2) / 2,
+          (y1 + y2) / 2,
+          Math.abs(x2 - x1) / 2,
+          Math.abs(y2 - y1) / 2,
+          0,
+          0,
+          Math.PI * 2
+        );
+        ctx.stroke();
+      } else if (s.kind === 'arrow') {
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        const ang = Math.atan2(y2 - y1, x2 - x1);
+        const hl = Math.max(12, s.strokeWidth * 6);
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - hl * Math.cos(ang - Math.PI / 6), y2 - hl * Math.sin(ang - Math.PI / 6));
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - hl * Math.cos(ang + Math.PI / 6), y2 - hl * Math.sin(ang + Math.PI / 6));
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+}
+
 export async function exportZipPngs(
   pdf: PDFDocumentProxy,
   doc: PdfDocumentRecord,
@@ -568,15 +791,47 @@ export async function exportZipPngs(
   const zip = new JSZip();
   const folder = zip.folder('pages')!;
   const total = pdf.numPages;
+  const blankPages = [...(doc.blankPages || [])].sort((a, b) => a.afterPage - b.afterPage);
+  const blankPageIds = new Set(blankPages.map((bp) => bp.id));
+  const totalOutputs = total + blankPages.length;
+  let seq = 0;
+
+  const renderBlankPageToZip = async (
+    bp: BlankPageRecord,
+    width: number,
+    height: number
+  ) => {
+    seq++;
+    onProgress?.(seq, totalOutputs);
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d')!;
+    drawPaperPatternCanvas(ctx, bp.paper, width, height, 1.8);
+    const bpStrokes = strokes.filter((item) => item.surfaceId === bp.id);
+    drawStrokesOnCanvas(ctx, bpStrokes, width, height);
+    const blob = await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG export failed'))), 'image/png')
+    );
+    folder.file(`page-${String(seq).padStart(3, '0')}.png`, blob);
+  };
+
+  let lastCanvasSize = { width: Math.floor(612 * 1.8), height: Math.floor(792 * 1.8) };
+
+  for (const bp of blankPages.filter((b) => b.afterPage <= 0)) {
+    await renderBlankPageToZip(bp, lastCanvasSize.width, lastCanvasSize.height);
+  }
 
   for (let pageNum = 1; pageNum <= total; pageNum++) {
-    onProgress?.(pageNum, total);
+    seq++;
+    onProgress?.(seq, totalOutputs);
     const page = await pdf.getPage(pageNum);
     const rotation = ((page.rotate || 0) + (doc.rotations?.[pageNum] || 0)) % 360;
     const viewport = page.getViewport({ scale: 1.8, rotation });
     const canvas = document.createElement('canvas');
     canvas.width = Math.floor(viewport.width);
     canvas.height = Math.floor(viewport.height);
+    lastCanvasSize = { width: canvas.width, height: canvas.height };
     const ctx = canvas.getContext('2d')!;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -611,56 +866,12 @@ export async function exportZipPngs(
     }
 
     // Composite strokes
-    for (const s of strokes.filter((item) => item.page === pageNum && !item.surfaceId)) {
-      ctx.save();
-      ctx.strokeStyle = s.color;
-      ctx.lineWidth = s.strokeWidth * 1.6;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.globalAlpha = s.opacity ?? 1;
-      if (s.kind === 'ink' && s.points && s.points.length > 1) {
-        ctx.beginPath();
-        ctx.moveTo(s.points[0].x * canvas.width, s.points[0].y * canvas.height);
-        for (let i = 1; i < s.points.length; i++) {
-          ctx.lineTo(s.points[i].x * canvas.width, s.points[i].y * canvas.height);
-        }
-        ctx.stroke();
-      } else if (s.start && s.end) {
-        const x1 = s.start.x * canvas.width;
-        const y1 = s.start.y * canvas.height;
-        const x2 = s.end.x * canvas.width;
-        const y2 = s.end.y * canvas.height;
-        if (s.kind === 'rect') {
-          ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
-        } else if (s.kind === 'ellipse') {
-          ctx.beginPath();
-          ctx.ellipse(
-            (x1 + x2) / 2,
-            (y1 + y2) / 2,
-            Math.abs(x2 - x1) / 2,
-            Math.abs(y2 - y1) / 2,
-            0,
-            0,
-            Math.PI * 2
-          );
-          ctx.stroke();
-        } else if (s.kind === 'arrow') {
-          ctx.beginPath();
-          ctx.moveTo(x1, y1);
-          ctx.lineTo(x2, y2);
-          ctx.stroke();
-          const ang = Math.atan2(y2 - y1, x2 - x1);
-          const hl = Math.max(12, s.strokeWidth * 6);
-          ctx.beginPath();
-          ctx.moveTo(x2, y2);
-          ctx.lineTo(x2 - hl * Math.cos(ang - Math.PI / 6), y2 - hl * Math.sin(ang - Math.PI / 6));
-          ctx.moveTo(x2, y2);
-          ctx.lineTo(x2 - hl * Math.cos(ang + Math.PI / 6), y2 - hl * Math.sin(ang + Math.PI / 6));
-          ctx.stroke();
-        }
-      }
-      ctx.restore();
-    }
+    drawStrokesOnCanvas(
+      ctx,
+      strokes.filter((item) => item.page === pageNum && !item.surfaceId),
+      canvas.width,
+      canvas.height
+    );
 
     // Composite stamps
     for (const st of stamps.filter((item) => item.page === pageNum)) {
@@ -684,8 +895,16 @@ export async function exportZipPngs(
     const blob = await new Promise<Blob>((resolve, reject) =>
       canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG export failed'))), 'image/png')
     );
-    folder.file(`page-${String(pageNum).padStart(3, '0')}.png`, blob);
+    folder.file(`page-${String(seq).padStart(3, '0')}.png`, blob);
     page.cleanup();
+
+    for (const bp of blankPages.filter((b) => b.afterPage === pageNum)) {
+      await renderBlankPageToZip(bp, lastCanvasSize.width, lastCanvasSize.height);
+    }
+  }
+
+  for (const bp of blankPages.filter((b) => b.afterPage > total)) {
+    await renderBlankPageToZip(bp, lastCanvasSize.width, lastCanvasSize.height);
   }
 
   zip.file(
@@ -694,8 +913,9 @@ export async function exportZipPngs(
       {
         title: doc.title,
         fileName: doc.fileName,
+        blankPages,
         highlights,
-        strokes: strokes.filter((s) => !s.surfaceId),
+        strokes: strokes.filter((s) => !s.surfaceId || blankPageIds.has(s.surfaceId)),
         notes,
         stamps,
       },

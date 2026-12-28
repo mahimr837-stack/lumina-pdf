@@ -30,29 +30,98 @@ interface DiagramsTabProps {
   onStampOntoPage: (dataUrl: string, page: number) => void;
 }
 
+function extractSvgDimensions(svgEl: SVGSVGElement): { width: number; height: number } {
+  const vb = svgEl.getAttribute('viewBox');
+  if (vb) {
+    const parts = vb
+      .trim()
+      .split(/[\s,]+/)
+      .map(Number);
+    if (parts.length === 4 && Number.isFinite(parts[2]) && Number.isFinite(parts[3]) && parts[2] > 0 && parts[3] > 0) {
+      return { width: parts[2], height: parts[3] };
+    }
+  }
+  const parsePx = (val: string | null) => {
+    if (!val || val.includes('%')) return 0;
+    const n = parseFloat(val);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const attrW = parsePx(svgEl.getAttribute('width'));
+  const attrH = parsePx(svgEl.getAttribute('height'));
+  if (attrW > 0 && attrH > 0) return { width: attrW, height: attrH };
+  return { width: 640, height: 420 };
+}
+
+function sanitizeForeignObjects(svgEl: SVGSVGElement, doc: Document): void {
+  const foreigns = Array.from(svgEl.querySelectorAll('foreignObject'));
+  for (const fo of foreigns) {
+    const label = (fo.textContent || '').replace(/\s+/g, ' ').trim();
+    const x = parseFloat(fo.getAttribute('x') || '0') || 0;
+    const y = parseFloat(fo.getAttribute('y') || '0') || 0;
+    const w = parseFloat(fo.getAttribute('width') || '120') || 120;
+    const h = parseFloat(fo.getAttribute('height') || '30') || 30;
+    if (label) {
+      const textEl = doc.createElementNS('http://www.w3.org/2000/svg', 'text');
+      textEl.setAttribute('x', String(x + w / 2));
+      textEl.setAttribute('y', String(y + h / 2));
+      textEl.setAttribute('text-anchor', 'middle');
+      textEl.setAttribute('dominant-baseline', 'central');
+      textEl.setAttribute('font-family', 'system-ui, -apple-system, sans-serif');
+      textEl.setAttribute('font-size', '13');
+      textEl.setAttribute('fill', '#1f2937');
+      textEl.textContent = label;
+      fo.parentNode?.replaceChild(textEl, fo);
+    } else {
+      fo.remove();
+    }
+  }
+}
+
 function svgToPngDataUrl(svgString: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
+    const parser = new DOMParser();
+    const parsed = parser.parseFromString(svgString, 'image/svg+xml');
+    const svgEl = parsed.documentElement as unknown as SVGSVGElement;
+    if (!svgEl || svgEl.nodeName.toLowerCase() !== 'svg') {
+      reject(new Error('Invalid SVG markup'));
+      return;
+    }
+
+    const { width: vbW, height: vbH } = extractSvgDimensions(svgEl);
+    sanitizeForeignObjects(svgEl, parsed);
+
+    const scale = Math.max(1, Math.min(2.5, 1000 / Math.max(vbW, vbH)));
+    const targetW = Math.max(1, Math.round(vbW * scale));
+    const targetH = Math.max(1, Math.round(vbH * scale));
+
+    svgEl.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    if (!svgEl.getAttribute('viewBox')) {
+      svgEl.setAttribute('viewBox', `0 0 ${vbW} ${vbH}`);
+    }
+    svgEl.setAttribute('width', String(targetW));
+    svgEl.setAttribute('height', String(targetH));
+    svgEl.style.maxWidth = 'none';
+
+    const serialized = new XMLSerializer().serializeToString(svgEl);
+    const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(serialized)}`;
+
     const img = new Image();
     img.onload = () => {
-      const canvas = document.createElement('canvas');
-      const w = Math.max(400, img.naturalWidth || 640);
-      const h = Math.max(280, img.naturalHeight || 420);
-      canvas.width = w * 2;
-      canvas.height = h * 2;
-      const ctx = canvas.getContext('2d')!;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      URL.revokeObjectURL(url);
-      resolve(canvas.toDataURL('image/png'));
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d')!;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        resolve(canvas.toDataURL('image/png'));
+      } catch (err) {
+        reject(err);
+      }
     };
-    img.onerror = (err) => {
-      URL.revokeObjectURL(url);
-      reject(err);
-    };
-    img.src = url;
+    img.onerror = (err) => reject(err);
+    img.src = dataUrl;
   });
 }
 

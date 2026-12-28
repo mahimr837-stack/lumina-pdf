@@ -32,6 +32,43 @@ export type RoomEvent =
   | { type: 'highlight'; sender: string; page: number; text: string; color: string };
 
 const PEER_COLORS = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899'];
+const MAX_CACHED_MESSAGES = 200;
+const roomMessageCache = new Map<string, RoomMessage[]>();
+const FALLBACK_TAB_ID = createId('tab');
+
+function getTabId(): string {
+  try {
+    const key = 'lumina:tab-id';
+    const existing = sessionStorage.getItem(key);
+    if (existing) return existing;
+    const next = createId('tab');
+    sessionStorage.setItem(key, next);
+    return next;
+  } catch {
+    return FALLBACK_TAB_ID;
+  }
+}
+
+export function getCachedRoomMessages(code: string): RoomMessage[] {
+  const key = code.trim().toUpperCase();
+  return roomMessageCache.get(key) ? [...roomMessageCache.get(key)!] : [];
+}
+
+export function appendCachedRoomMessage(code: string, msg: RoomMessage): RoomMessage[] {
+  const key = code.trim().toUpperCase();
+  const prev = roomMessageCache.get(key) || [];
+  if (prev.some((m) => m.id === msg.id)) {
+    return [...prev];
+  }
+  const next = [...prev, msg];
+  const bounded = next.length > MAX_CACHED_MESSAGES ? next.slice(next.length - MAX_CACHED_MESSAGES) : next;
+  roomMessageCache.set(key, bounded);
+  return [...bounded];
+}
+
+export function clearCachedRoomMessages(code: string): void {
+  roomMessageCache.delete(code.trim().toUpperCase());
+}
 
 export function generateRoomCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -80,11 +117,12 @@ export class RoomChannel {
   constructor(code: string, page = 1, role: RoomRole = 'host', wsUrl?: string) {
     this.code = code.toUpperCase();
     this.role = role;
-    const id = getLocalPeerIdentity();
+    const base = getLocalPeerIdentity();
+    const tabId = getTabId();
     this.me = {
-      id: id.id,
-      name: id.name,
-      color: id.color,
+      id: `${base.id}-${tabId}`,
+      name: base.name,
+      color: base.color,
       page,
       lastSeen: Date.now(),
     };
@@ -217,6 +255,9 @@ export class RoomChannel {
   }
 
   private emit(ev: RoomEvent) {
+    if (ev.type === 'chat') {
+      appendCachedRoomMessage(this.code, ev.message);
+    }
     for (const cb of this.listeners) cb(ev);
   }
 
@@ -226,6 +267,9 @@ export class RoomChannel {
   }
 
   public broadcast(ev: RoomEvent) {
+    if (ev.type === 'chat') {
+      appendCachedRoomMessage(this.code, ev.message);
+    }
     this.bc?.postMessage(ev);
     for (const conn of this.connections.values()) {
       if (conn.open) {

@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import {
   DEFAULT_AI_SETTINGS,
+  DEFAULT_HIGHLIGHT_COLORS,
+  DEFAULT_INK_COLORS,
   TOOLBAR_PRESETS,
   type AiSettings,
   type AnnotationSnapshot,
@@ -70,6 +72,7 @@ interface WorkspaceState {
   setCurrentPage: (page: number) => void;
   jumpRequest: { page: number; highlightId?: string; noteId?: string; nonce: number } | null;
   requestJump: (page: number, opts?: { highlightId?: string; noteId?: string }) => void;
+  clearJumpRequest: () => void;
   zoom: number;
   setZoom: (zoom: number) => void;
   fitWidthTick: number;
@@ -185,10 +188,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       activeDocId: docId,
       currentPage: page,
+      jumpRequest: null,
       view: 'reader',
       searchBarOpen: false,
     }),
-  closeDocument: () => set({ view: 'library', activeDocId: null }),
+  closeDocument: () => set({ view: 'library', activeDocId: null, jumpRequest: null }),
 
   currentPage: 1,
   setCurrentPage: (page) => set({ currentPage: Math.max(1, page) }),
@@ -203,6 +207,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         nonce: Date.now() + Math.random(),
       },
     }),
+  clearJumpRequest: () => set({ jumpRequest: null }),
   zoom: 1.15,
   setZoom: (zoom) => set({ zoom: Math.max(0.4, Math.min(3.5, Number(zoom.toFixed(2)))) }),
   fitWidthTick: 0,
@@ -242,8 +247,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   customColors: readJson<string[]>(STORAGE_CUSTOM_COLORS, []),
   addCustomColor: (color) =>
     set((s) => {
-      if (s.customColors.includes(color)) return s;
-      const next = [...s.customColors, color].slice(-12);
+      const normalized = color.trim().toLowerCase();
+      const presets = [...DEFAULT_INK_COLORS, ...DEFAULT_HIGHLIGHT_COLORS].map((c) => c.toLowerCase());
+      if (
+        !normalized ||
+        presets.includes(normalized) ||
+        s.customColors.some((c) => c.toLowerCase() === normalized)
+      ) {
+        return s;
+      }
+      const next = [...s.customColors, normalized].slice(-12);
       writeJson(STORAGE_CUSTOM_COLORS, next);
       return { customColors: next };
     }),

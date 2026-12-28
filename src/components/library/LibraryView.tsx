@@ -90,6 +90,36 @@ export const LibraryView: React.FC = () => {
       const pdf = await loadPdfDocument(pdfBytes);
       const extractedTextByPage = await extractAllPagesText(pdf);
       const docId = createId('doc');
+      const surfaceIdMap = new Map<string, string>();
+      const blankPages = (data.blankPages || []).map((bp) => {
+        const newId = createId('bp');
+        surfaceIdMap.set(bp.id, newId);
+        return {
+          ...bp,
+          id: newId,
+          strokes: (bp.strokes || []).map((s) => ({
+            ...s,
+            id: createId('str'),
+            docId,
+            surfaceId: newId,
+          })),
+        };
+      });
+      const notebookPages = (data.notebookPages || []).map((p) => {
+        const newId = createId('nb');
+        surfaceIdMap.set(p.id, newId);
+        return {
+          ...p,
+          id: newId,
+          docId,
+          strokes: (p.strokes || []).map((s) => ({
+            ...s,
+            id: createId('str'),
+            docId,
+            surfaceId: newId,
+          })),
+        };
+      });
       const doc: PdfDocumentRecord = {
         id: docId,
         title: data.title || file.name.replace(/\.lpdf$/i, ''),
@@ -101,16 +131,39 @@ export const LibraryView: React.FC = () => {
         ocrTextByPage: {},
         rotations: data.rotations || {},
         bookmarks: data.bookmarks || [],
-        blankPages: data.blankPages || [],
+        blankPages,
         createdAt: Date.now(),
         lastOpenedAt: Date.now(),
       };
       await saveDocument(doc);
-      if (data.highlights?.length) await db.highlights.bulkPut(data.highlights.map((h) => ({ ...h, docId })));
-      if (data.strokes?.length) await db.strokes.bulkPut(data.strokes.map((s) => ({ ...s, docId })));
-      if (data.notes?.length) await db.notes.bulkPut(data.notes.map((n) => ({ ...n, docId })));
-      if (data.stamps?.length) await db.stamps.bulkPut(data.stamps.map((st) => ({ ...st, docId })));
-      if (data.notebookPages?.length) await db.notebookPages.bulkPut(data.notebookPages.map((p) => ({ ...p, docId })));
+      if (data.highlights?.length) {
+        await db.highlights.bulkPut(
+          data.highlights.map((h) => ({ ...h, id: createId('hl'), docId }))
+        );
+      }
+      if (data.strokes?.length) {
+        await db.strokes.bulkPut(
+          data.strokes.map((s) => ({
+            ...s,
+            id: createId('str'),
+            docId,
+            surfaceId: s.surfaceId ? (surfaceIdMap.get(s.surfaceId) ?? s.surfaceId) : undefined,
+          }))
+        );
+      }
+      if (data.notes?.length) {
+        await db.notes.bulkPut(
+          data.notes.map((n) => ({ ...n, id: createId('note'), docId }))
+        );
+      }
+      if (data.stamps?.length) {
+        await db.stamps.bulkPut(
+          data.stamps.map((st) => ({ ...st, id: createId('stp'), docId }))
+        );
+      }
+      if (notebookPages.length) {
+        await db.notebookPages.bulkPut(notebookPages);
+      }
       pdf.destroy();
       pushToast(`Imported "${doc.title}"`, 'success');
       reload();

@@ -84,13 +84,65 @@ export function captureRegionDataUrl(
   return off.toDataURL('image/png');
 }
 
+async function rasterizeImageFileToPng(file: File): Promise<ArrayBuffer> {
+  const canvas = document.createElement('canvas');
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file);
+      canvas.width = Math.max(1, bitmap.width);
+      canvas.height = Math.max(1, bitmap.height);
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      const blob = await new Promise<Blob>((resolve, reject) =>
+        canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG conversion failed'))), 'image/png')
+      );
+      return await blob.arrayBuffer();
+    } catch {
+      // Fall through to HTMLImageElement fallback
+    }
+  }
+
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error(`Unsupported image format: ${file.type || file.name}`));
+      el.src = url;
+    });
+    canvas.width = Math.max(1, img.naturalWidth || img.width || 1);
+    canvas.height = Math.max(1, img.naturalHeight || img.height || 1);
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(img, 0, 0);
+    const blob = await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG conversion failed'))), 'image/png')
+    );
+    return await blob.arrayBuffer();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 export async function imageFileToPdfBytes(
   file: File
 ): Promise<{ bytes: ArrayBuffer; pageCount: number }> {
   const pdfDoc = await PDFDocument.create();
-  const raw = await file.arrayBuffer();
-  const isPng = file.type.includes('png') || file.name.toLowerCase().endsWith('.png');
-  const embedded = isPng ? await pdfDoc.embedPng(raw) : await pdfDoc.embedJpg(raw);
+  const mime = (file.type || '').toLowerCase();
+  const lowerName = file.name.toLowerCase();
+  const isPng = mime === 'image/png' || lowerName.endsWith('.png');
+  const isJpg = mime === 'image/jpeg' || mime === 'image/jpg' || lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg');
+
+  let embedded;
+  if (isPng) {
+    embedded = await pdfDoc.embedPng(await file.arrayBuffer());
+  } else if (isJpg) {
+    embedded = await pdfDoc.embedJpg(await file.arrayBuffer());
+  } else {
+    const pngBytes = await rasterizeImageFileToPng(file);
+    embedded = await pdfDoc.embedPng(pngBytes);
+  }
+
   const maxW = 595;
   const scale = Math.min(1, maxW / embedded.width);
   const w = embedded.width * scale;

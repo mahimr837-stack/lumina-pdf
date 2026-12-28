@@ -92,6 +92,10 @@ export const StudyTab: React.FC<StudyTabProps> = ({
     setBusy(true);
     try {
       const res = await generateQuiz(aiSettings, textByPage, 5);
+      if (!res.data.length) {
+        pushToast('Not enough readable text to build quiz questions.', 'info');
+        return;
+      }
       setQuiz(res.data);
       setAnswers({});
       pushToast(`Created ${res.data.length}-question quiz (${res.providerLabel})`, 'success');

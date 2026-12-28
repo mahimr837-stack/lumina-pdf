@@ -16,6 +16,22 @@ export interface AiResult<T> {
   providerLabel: string;
 }
 
+function formatFallbackProviderLabel(err: unknown, defaultLabel: string): string {
+  if (err instanceof Error && err.message && err.message !== 'NO_API_KEY') {
+    const clean = err.message.replace(/\s+/g, ' ').trim().slice(0, 60);
+    return `Local fallback (API error: ${clean})`;
+  }
+  return defaultLabel;
+}
+
+function formatApiErrorNotice(err: unknown): string {
+  if (err instanceof Error && err.message && err.message !== 'NO_API_KEY') {
+    const clean = err.message.replace(/\s+/g, ' ').trim().slice(0, 140);
+    return `\n\n> **Live AI request failed:** \`${clean}\` — showing local fallback instead.`;
+  }
+  return '';
+}
+
 const STOPWORDS = new Set([
   'the', 'and', 'for', 'that', 'this', 'with', 'from', 'your', 'into', 'have',
   'will', 'more', 'when', 'what', 'which', 'their', 'about', 'there', 'would',
@@ -221,17 +237,18 @@ export async function askLumi(
       isLocalFallback: false,
       providerLabel: `${settings.provider} (${settings.model})`,
     };
-  } catch {
+  } catch (err) {
+    const apiNotice = formatApiErrorNotice(err);
     if (imageDataUrl) {
       return {
         data: {
           text: `### Vision Screenshot Captured\n\nI captured your selected region on **page ${
             pageRef ?? '?'
-          }**, ready for vision analysis.\n\n> Connect a vision-capable API key (**Gemini 2.5 Flash** or **GPT-4o-mini**) in **Settings** to analyze diagrams, charts, and equations automatically.`,
+          }**, ready for vision analysis.\n\n> Connect a vision-capable API key (**Gemini 2.5 Flash** or **GPT-4o-mini**) in **Settings** to analyze diagrams, charts, and equations automatically.${apiNotice}`,
           citations: pageRef ? [pageRef] : [],
         },
         isLocalFallback: true,
-        providerLabel: 'Local preview',
+        providerLabel: formatFallbackProviderLabel(err, 'Local preview'),
       };
     }
 
@@ -253,13 +270,13 @@ export async function askLumi(
               .join(', ')}`,
             '',
             '_Tip: Add a free Gemini API key or connect Ollama in **Settings** for full conversational AI answers._',
-          ].join('\n')
-        : localExtractiveSummary(contextText, 4);
+          ].join('\n') + apiNotice
+        : localExtractiveSummary(contextText, 4) + apiNotice;
 
     return {
       data: { text: body, citations: pageRef ? [pageRef] : [] },
       isLocalFallback: true,
-      providerLabel: 'Local mode',
+      providerLabel: formatFallbackProviderLabel(err, 'Local mode'),
     };
   }
 }
@@ -285,14 +302,14 @@ export async function summarizeDocument(
       `You are an expert academic summarizer. Respond in ${settings.targetLanguage || 'English'}.`
     );
     return { data: out, isLocalFallback: false, providerLabel: settings.provider };
-  } catch {
+  } catch (err) {
     const top = extractTopTerms(combined, 10)
       .map((t) => `\`${t.word}\` (${t.count})`)
       .join(', ');
     return {
-      data: `${localExtractiveSummary(combined, 6)}\n\n**Top recurring concepts:** ${top || 'N/A'}`,
+      data: `${localExtractiveSummary(combined, 6)}\n\n**Top recurring concepts:** ${top || 'N/A'}${formatApiErrorNotice(err)}`,
       isLocalFallback: true,
-      providerLabel: 'Local extractive',
+      providerLabel: formatFallbackProviderLabel(err, 'Local extractive'),
     };
   }
 }
@@ -312,14 +329,14 @@ export async function translateText(
       'You are a precise multilingual academic translator.'
     );
     return { data: out, isLocalFallback: false, providerLabel: settings.provider };
-  } catch {
+  } catch (err) {
     return {
       data: `**Translation target:** ${targetLanguage}\n\n> Add an API key in **Settings** (Gemini / OpenAI / OpenRouter / Ollama) to translate full pages live into Bangla, English, Spanish, Arabic, and more.\n\n**Original excerpt (${text.length} chars):**\n\n${text.slice(
         0,
         900
-      )}`,
+      )}${formatApiErrorNotice(err)}`,
       isLocalFallback: true,
-      providerLabel: 'Local preview',
+      providerLabel: formatFallbackProviderLabel(err, 'Local preview'),
     };
   }
 }
@@ -360,12 +377,32 @@ export async function lookupDictionary(
       // Fallback to AI below
     }
   }
-  const fallbackRes = await askLumi(settings, `Define "${word}" clearly with part of speech, simple meaning, and an example sentence.`, '');
-  return {
-    data: fallbackRes.data.text,
-    isLocalFallback: fallbackRes.isLocalFallback,
-    providerLabel: fallbackRes.providerLabel,
-  };
+  try {
+    const aiDef = await callConfiguredLlm(
+      settings,
+      `Define "${word}" clearly with part of speech, simple meaning, and an example sentence.`,
+      `You are a concise, accurate academic dictionary assistant. Respond in ${settings.targetLanguage || 'English'} using clean Markdown.`
+    );
+    return {
+      data: aiDef,
+      isLocalFallback: false,
+      providerLabel: `${settings.provider} (${settings.model})`,
+    };
+  } catch (err) {
+    const term = word.trim() || cleanWord || 'the selected term';
+    return {
+      data: [
+        `### Dictionary Lookup: "${term}"`,
+        '',
+        `Could not retrieve a live definition for **${term}** right now (offline or not found in the free dictionary index).`,
+        '',
+        '> Connect an internet connection for automatic English definitions, or add an API key in **Settings** (Gemini, OpenAI, OpenRouter, or local Ollama) for AI-powered contextual definitions and multi-word phrase lookups.' +
+          formatApiErrorNotice(err),
+      ].join('\n'),
+      isLocalFallback: true,
+      providerLabel: formatFallbackProviderLabel(err, 'Local dictionary'),
+    };
+  }
 }
 
 export async function generateFlashcards(
@@ -403,7 +440,7 @@ export async function generateFlashcards(
       createdAt: Date.now(),
     }));
     return { data: cards, isLocalFallback: false, providerLabel: settings.provider };
-  } catch {
+  } catch (err) {
     const cards: FlashcardRecord[] = [];
     for (const [pageKey, text] of Object.entries(textByPage)) {
       const pageNum = Number(pageKey);
@@ -436,7 +473,11 @@ export async function generateFlashcards(
         createdAt: Date.now(),
       });
     }
-    return { data: cards, isLocalFallback: true, providerLabel: 'Local cloze generator' };
+    return {
+      data: cards,
+      isLocalFallback: true,
+      providerLabel: formatFallbackProviderLabel(err, 'Local cloze generator'),
+    };
   }
 }
 
@@ -473,7 +514,7 @@ export async function generateQuiz(
       isLocalFallback: false,
       providerLabel: settings.provider,
     };
-  } catch {
+  } catch (err) {
     const allTerms = extractTopTerms(combined, 20).map((t) => t.word);
     const questions: QuizQuestion[] = [];
     for (const [pageKey, text] of Object.entries(textByPage)) {
@@ -501,7 +542,11 @@ export async function generateQuiz(
       }
       if (questions.length >= count) break;
     }
-    return { data: questions, isLocalFallback: true, providerLabel: 'Local quiz builder' };
+    return {
+      data: questions,
+      isLocalFallback: true,
+      providerLabel: formatFallbackProviderLabel(err, 'Local quiz builder'),
+    };
   }
 }
 
@@ -526,7 +571,7 @@ export async function generateMnemonics(
       isLocalFallback: false,
       providerLabel: settings.provider,
     };
-  } catch {
+  } catch (err) {
     const terms = extractTopTerms(text, 8);
     const items: MnemonicItem[] = [];
     if (terms.length >= 3) {
@@ -566,7 +611,11 @@ export async function generateMnemonics(
         page,
       });
     }
-    return { data: items, isLocalFallback: true, providerLabel: 'Local acronym builder' };
+    return {
+      data: items,
+      isLocalFallback: true,
+      providerLabel: formatFallbackProviderLabel(err, 'Local acronym builder'),
+    };
   }
 }
 
@@ -600,7 +649,7 @@ export async function extractKnowledgeGraph(
       isLocalFallback: false,
       providerLabel: settings.provider,
     };
-  } catch {
+  } catch (err) {
     const top = extractTopTerms(combined, 12);
     const nodes: GraphNode[] = top.map((t, i) => {
       // Find first page mentioning term
@@ -643,7 +692,7 @@ export async function extractKnowledgeGraph(
         generatedAt: Date.now(),
       },
       isLocalFallback: true,
-      providerLabel: 'Local co-occurrence graph',
+      providerLabel: formatFallbackProviderLabel(err, 'Local co-occurrence graph'),
     };
   }
 }
@@ -691,7 +740,7 @@ export async function generateDiagram(
       isLocalFallback: false,
       providerLabel: settings.provider,
     };
-  } catch {
+  } catch (err) {
     const terms = extractTopTerms(text, 7).map((t) =>
       cleanLabel(t.word.charAt(0).toUpperCase() + t.word.slice(1), 18)
     );
@@ -720,7 +769,7 @@ export async function generateDiagram(
         mermaidCode: code,
       },
       isLocalFallback: true,
-      providerLabel: 'Local diagram builder',
+      providerLabel: formatFallbackProviderLabel(err, 'Local diagram builder'),
     };
   }
 }
@@ -770,7 +819,7 @@ export async function humanizeText(
         providerLabel: settings.provider,
       };
     }
-  } catch {
+  } catch (err) {
     // Local stylistic cleanup pass for offline preview
     const replacements: Array<[RegExp, string]> = [
       [/\bFurthermore,\s*/gi, 'Also, '],
@@ -791,16 +840,20 @@ export async function humanizeText(
         changes++;
       }
     }
+    const apiErrSuffix =
+      err instanceof Error && err.message && err.message !== 'NO_API_KEY'
+        ? ` (API error: ${err.message.replace(/\s+/g, ' ').trim().slice(0, 100)})`
+        : '';
     return {
       data: {
         rewritten: out,
         critique: `Local stylistic pass applied (${changes} stiff phrase${
           changes === 1 ? '' : 's'
-        } softened). Connect an API key in Settings for full dual-model ${language} rewriting.`,
+        } softened). Connect an API key in Settings for full dual-model ${language} rewriting.${apiErrSuffix}`,
         passCount: 1,
       },
       isLocalFallback: true,
-      providerLabel: 'Local phrase polish',
+      providerLabel: formatFallbackProviderLabel(err, 'Local phrase polish'),
     };
   }
 }

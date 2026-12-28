@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { Trash2 } from 'lucide-react';
 import { pdfjsLib, captureRegionDataUrl, renderPageToCanvas } from '../../services/pdfEngine';
@@ -43,7 +43,7 @@ interface PdfPageViewProps {
   onUpdateStroke: (s: StrokeAnnotation) => void;
   onDeleteStroke: (id: string) => void;
   onAddNote: (n: StickyNoteAnnotation) => void;
-  onUpdateNote: (n: StickyNoteAnnotation) => void;
+  onUpdateNote: (n: StickyNoteAnnotation, recordHistory?: boolean) => void;
   onDeleteNote: (id: string) => void;
   onAddStamp: (st: ImageStampAnnotation) => void;
   onUpdateStamp: (st: ImageStampAnnotation) => void;
@@ -58,7 +58,6 @@ interface PdfPageViewProps {
     x: number;
     y: number;
   }) => void;
-  onVisible?: (page: number) => void;
   onCursorMove?: (page: number, pt: NormPoint) => void;
   peerCursors?: Array<{ id: string; name: string; color: string; x: number; y: number }>;
 }
@@ -100,7 +99,6 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   onChangeBlankPaper,
   onDeleteBlankPage,
   onTextSelected,
-  onVisible,
   onCursorMove,
   peerCursors,
 }) => {
@@ -108,6 +106,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
   const pageBoxRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
+  const selectionTimerRef = useRef<number | null>(null);
   const [size, setSize] = useState({ width: Math.round(612 * zoom), height: Math.round(792 * zoom) });
 
   // Render PDF page + TextLayer
@@ -163,28 +162,10 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     };
   }, [pdf, pageNum, zoom, rotation]);
 
-  // Report visibility for current-page tracking
-  useEffect(() => {
-    const el = wrapperRef.current;
-    if (!el || !onVisible) return;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting && entry.intersectionRatio >= 0.45) {
-            onVisible(pageNum);
-          }
-        }
-      },
-      { threshold: [0.45] }
-    );
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, [pageNum, onVisible]);
-
-  const handleMouseUp = () => {
+  const checkTextSelection = useCallback(() => {
     if (activeTool !== 'cursor' && activeTool !== 'underline' && activeTool !== 'strike') return;
     const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || !pageBoxRef.current) return;
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !pageBoxRef.current) return;
     const text = sel.toString().trim();
     if (!text) return;
 
@@ -192,6 +173,7 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
     if (!pageBoxRef.current.contains(range.commonAncestorContainer)) return;
 
     const boxRect = pageBoxRef.current.getBoundingClientRect();
+    if (boxRect.width <= 0 || boxRect.height <= 0) return;
     const clientRects = Array.from(range.getClientRects()).filter(
       (r) => r.width > 1 && r.height > 1
     );
@@ -212,14 +194,64 @@ export const PdfPageView: React.FC<PdfPageViewProps> = ({
       x: first.left + first.width / 2,
       y: first.top,
     });
+  }, [activeTool, pageNum, onTextSelected]);
+
+  // Support mobile touch selection handles settling via selectionchange
+  useEffect(() => {
+    const isSelectable =
+      activeTool === 'cursor' || activeTool === 'underline' || activeTool === 'strike';
+    const isTouchCapable =
+      typeof window !== 'undefined' &&
+      ('ontouchstart' in window || navigator.maxTouchPoints > 0);
+    if (!isSelectable || !isTouchCapable) return;
+
+    const onSelectionChange = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !pageBoxRef.current) return;
+      const range = sel.getRangeAt(0);
+      if (!pageBoxRef.current.contains(range.commonAncestorContainer)) return;
+      if (selectionTimerRef.current !== null) {
+        window.clearTimeout(selectionTimerRef.current);
+      }
+      selectionTimerRef.current = window.setTimeout(() => {
+        selectionTimerRef.current = null;
+        checkTextSelection();
+      }, 140);
+    };
+
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange);
+      if (selectionTimerRef.current !== null) {
+        window.clearTimeout(selectionTimerRef.current);
+        selectionTimerRef.current = null;
+      }
+    };
+  }, [activeTool, checkTextSelection]);
+
+  const handleTouchEnd = () => {
+    if (activeTool !== 'cursor' && activeTool !== 'underline' && activeTool !== 'strike') return;
+    if (selectionTimerRef.current !== null) {
+      window.clearTimeout(selectionTimerRef.current);
+    }
+    selectionTimerRef.current = window.setTimeout(() => {
+      selectionTimerRef.current = null;
+      checkTextSelection();
+    }, 120);
   };
 
   return (
-    <div ref={wrapperRef} id={`pdf-page-${pageNum}`} className="flex flex-col items-center gap-5">
+    <div
+      ref={wrapperRef}
+      id={`pdf-page-${pageNum}`}
+      data-pdf-page={pageNum}
+      className="flex flex-col items-center gap-5"
+    >
       {/* Main PDF Page */}
       <div
         ref={pageBoxRef}
-        onMouseUp={handleMouseUp}
+        onMouseUp={checkTextSelection}
+        onTouchEnd={handleTouchEnd}
         className="relative bg-white shadow-lg rounded-sm overflow-hidden select-text"
         style={{ width: `${size.width}px`, height: `${size.height}px` }}
       >

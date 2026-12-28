@@ -55,6 +55,12 @@ export const DocumentSearchBar: React.FC<DocumentSearchBarProps> = ({
     <div
       className="no-print border-b px-4 py-2 flex flex-wrap items-center gap-2 z-20"
       style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border)' }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          setSearchBarOpen(false);
+        }
+      }}
     >
       <Search className="w-4 h-4 shrink-0" style={{ color: 'var(--fg-muted)' }} />
       <input

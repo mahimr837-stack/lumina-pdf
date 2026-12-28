@@ -94,6 +94,13 @@ export const ReaderLeftPanel: React.FC<ReaderLeftPanelProps> = ({
   const [outline, setOutline] = useState<OutlineItem[]>([]);
   const [outlineLoaded, setOutlineLoaded] = useState(false);
 
+  const handleJump = (page: number) => {
+    onJumpToPage(page);
+    if (window.innerWidth < 768) {
+      onClose();
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
     const loadOutline = async () => {
@@ -202,7 +209,7 @@ export const ReaderLeftPanel: React.FC<ReaderLeftPanelProps> = ({
               active={p === currentPage}
               bookmarked={bookmarks.includes(p)}
               annCount={countsByPage[p] || 0}
-              onClick={() => onJumpToPage(p)}
+              onClick={() => handleJump(p)}
             />
           ))}
 
@@ -217,7 +224,7 @@ export const ReaderLeftPanel: React.FC<ReaderLeftPanelProps> = ({
                 <button
                   key={idx}
                   type="button"
-                  onClick={() => onJumpToPage(item.page)}
+                  onClick={() => handleJump(item.page)}
                   className="w-full text-left px-2 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 cursor-pointer hover:opacity-85"
                   style={{
                     paddingLeft: `${8 + Math.min(item.depth, 3) * 12}px`,
@@ -250,7 +257,7 @@ export const ReaderLeftPanel: React.FC<ReaderLeftPanelProps> = ({
                   >
                     <button
                       type="button"
-                      onClick={() => onJumpToPage(p)}
+                      onClick={() => handleJump(p)}
                       className="font-semibold cursor-pointer"
                       style={{ color: 'var(--accent)' }}
                     >
