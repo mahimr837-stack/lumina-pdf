@@ -1,8 +1,10 @@
 # Lumina PDF
 
-A **100% free, open-source, local-first AI PDF workspace** for students, researchers, and self-learners.
+A **100% free, open-source, local-first AI PDF workspace** for students, researchers, and self-learners (an independent open-source alternative to Protiva, NotebookLM, and Adobe Reader — bring your own API key).
 
 No accounts. No subscriptions. No backend server required. Every PDF, highlight, drawing, note, flashcard, and diagram stays privately on your device inside IndexedDB.
+
+> *Lumina PDF is an independent open-source project and is not affiliated with, endorsed by, or officially connected to Protiva or any other commercial product.*
 
 ## Live Links
 - **Web App (Cloudflare Pages):** https://lumina-pdf-bnb.pages.dev
